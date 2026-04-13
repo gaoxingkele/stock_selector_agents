@@ -223,6 +223,7 @@ def l1_filter_at_date(cache: TdxCache, codes: List[str],
     from concurrent.futures import ThreadPoolExecutor
     from scipy.stats import percentileofscore
     from pattern_detector import PatternDetector, _standardize_df, daily_to_weekly
+    from trendline_scorer import calc_trendline_score
 
     # ══════════════════════════════════════════════════════════════════
     #  Phase 1: 预筛（流动性+大阴），收集特征
@@ -501,11 +502,24 @@ def l1_filter_at_date(cache: TdxCache, codes: List[str],
                 c["pattern_tags"] = det_result.get("bearish_tags", [])
                 c["pattern_list"] = [p["pattern"] for p in det_result.get("patterns", [])]
 
+                # 趋势线突破评分（叠加到 pattern_score）
+                try:
+                    tl = calc_trendline_score(std_df, df_weekly=weekly_df)
+                    tl_score = tl["trendline_score"]
+                    c["trendline_score"] = tl_score
+                    c["trendline_status"] = tl["trendline_status"]
+                    c["trendline_detail"] = tl["trendline_detail"]
+                    if tl_score > 0:
+                        c["pattern_score"] += tl_score
+                except Exception:
+                    c["trendline_score"] = 0
+
                 if det_result["bearish_exclude"]:
                     excluded += 1
                     continue
 
-                if det_result["bullish_score"] > 0:
+                # 有看多形态 或 有趋势线突破信号 → 进入结果
+                if det_result["bullish_score"] > 0 or c.get("trendline_score", 0) > 0:
                     results.append(c)
             except Exception:
                 pass

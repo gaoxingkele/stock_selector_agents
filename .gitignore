@@ -48,3 +48,4 @@ chan/
 # Claude internal
 .claude/
 output/memory/
+_libs/

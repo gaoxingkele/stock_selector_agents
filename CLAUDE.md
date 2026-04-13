@@ -22,6 +22,7 @@
 | `llm_client.py` | LLMClient：多 Provider 调用、call_panel、run_debate |
 | `config.py` | Config + ProviderConfig + Cloubic 路由 |
 | `pattern_detector.py` | 形态识别模块（双底/头肩底/三角/旗型/VCP + 颈线检测） |
+| `trendline_scorer.py` | 趋势线突破评分（trendln库，强突破放量+35分，嵌入L1形态轮） |
 | `historical_backtest.py` | 历史回测（与 L1/L2 严格对齐 v6） |
 | `verify_patterns.py` | 形态可视化验证工具 |
 | `scheduler.py` | 自动化调度（pre_market/post_market/weekly_report） |
@@ -55,13 +56,20 @@ Step 7   最终报告
   ┌── 并行 ──┐
 量化强势轮      形态潜力轮
 (RPS/MA/ATR    (双底/头肩底/三角/旗型/
- +筹码集中度    VCP+日线+周线)
- +龙虎榜)
+ +筹码集中度    VCP+日线+周线
+ +龙虎榜)       +趋势线突破 trendln)
   └── 合并 ──┘
        ↓
    双轮共识+10分
    综合排序 → Top 5%
 ```
+
+### 趋势线因子（trendline_scorer.py, 基于 trendln 库）
+- **强突破放量(tl>=35)**：2年回测 T+20 胜率 54.6% vs 基准 51.3%（+3.3pp），收益 +3.27% vs +2.21%
+- **弱突破/逼近(tl=20)**：边际正效果，T+5 +0.3%
+- 反弹启动期效果最好（+6~10pp），普涨期失去区分度
+- 不扣分不排除（回测证明看空信号无效）
+- 信号覆盖率约 7%，作为形态轮增强因子叠加到 pattern_score
 
 ## 常用命令
 
