@@ -117,6 +117,14 @@ python scheduler.py --daemon            # 内置循环
 - **HNSD/HNSU 颈线检查**：当前价偏离颈线 > 1.5×avg_bar 直接失效，防止已突破的形态被误判
 - **DBOT/DTOP 改用相对 4% 容差**：原 avg_bar 在长期数据上太宽松（10% 误差也通过）
 - **BEAR_VETO_THRESHOLD=10 + BEAR_DOMINANT_FLOOR=20**：双层阈值防止下跌中的小整理误判
+- **2026-04-30 Pipeline C/D 大清理（基于 5y 回测 + 04-24 跟踪 T+3 实测）**：
+  - 生产元学习器切到 `meta_model_v3_60m.pkl`（5y Top 20 命中 18.5% > V3_36m 17.5% > V4-mini 13.3%）
+  - **RightSide 全套淘汰**（5y α≈0、T+3 胜率 35%、日均 572 只候选淹没式）
+  - **DB 仅取 score ≥ 0.9 高分**（T+3 高分 83% vs 低分 57% 胜）
+  - **CL 仅取笔长 ≤ 10 日短笔**，notes 标 +2 日延迟入场（T+3 短笔 67% vs 中笔 33%）
+  - **D3 反向 LBC 否决阈值 0.85 → 0.70**（04-24 600410 跌停未拦住）
+  - **删除 v4_mini 中 LBC+(DB+RS) 共振奖励**（涉及 RS）；保留 LBC+DB +5、LBC+XG +3
+  - `backtest_v4_full.py` 标记弃用（3y 实测 -0.3pp 改善）
 
 ## 6 个月回测对比
 
