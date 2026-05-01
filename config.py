@@ -115,6 +115,31 @@ class Config:
     providers: Dict[str, ProviderConfig] = field(default_factory=dict)
     tdx_dir: str = "d:/tdx"   # 本地通达信安装目录
 
+    # ─────────────────────────────────────────────────────────────
+    # Step 0 基本面硬过滤（徐昂古特性：市值+PE 点位过滤）
+    # ─────────────────────────────────────────────────────────────
+    mv_low: float = 30e8         # 30 亿
+    mv_high: float = 500e8       # 500 亿
+    pe_max: float = 60.0         # PE_TTM 上限
+    pe_field: str = "pe_ttm"     # 主口径：pe_ttm（滚动 12 月）
+    step0_enabled: bool = True   # Step 0 总开关（回测/实盘可独立切）
+
+    # 徐昂古 XG 信号（L1 形态潜力轮）
+    # 已切换到 B 方案：XG=True 在 Phase 3 排序后预留席位，不依赖软加分
+    # xg_bonus 仅作为兼容字段保留，默认 0（B 方案下不影响排序）
+    xg_bonus: float = 0.0
+    xg_bwl_max: int = 120        # 锚点时效上限（bars）
+    xg_vol_ratio: float = 1.2    # 拐头日 vol / ma20(vol) 下限
+    xg_enabled: bool = True
+
+    # LBC 局部底分类器（LGB-B baseline）
+    lbc_enabled: bool = True
+    lbc_model_path: str = "output/bottom_baseline_model_B.pkl"
+    lbc_threshold: float = 0.30   # 概率阈值，超过视为 lbc_hit
+    lbc_bonus: float = 0.0        # 软加分（与 XG 对齐，默认 B 方案不用）
+    lbc_win_left: int = 15        # 因果窗口长度
+    lbc_win_right: int = 0
+
     # 面板大小：每次讨论/辩论调用的LLM数量（默认3: minimax+doubao+glm）
     panel_size: int = 3
 

@@ -1,0 +1,326 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""
+量化因子库 — Qlib Alpha158 精选复现（12 核心因子）
+
+因子来源：
+  - KBAR 族（日内结构，6 个）
+  - 量价协同 CORR / WVMA（2 个，窗口 20）
+  - 趋势回归 RSQR / Slope（2 个，窗口 20）
+  - 时序位置 RANK（1 个，窗口 60）
+  （ADX 门控 + MFI 放在 talib_factors.py）
+
+输入：std_df（DataFrame，index 为日期，列 Open/High/Low/Close/Volume，升序）
+输出：dict[str, float]，单票当日因子值（最后一根 K 线）
+
+性能：单票单次调用 <10ms（纯 pandas/numpy，无外部依赖）
+"""
+
+from typing import Dict
+
+import numpy as np
+import pandas as pd
+
+EPS = 1e-12
+
+# ── 默认窗口参数 ─────────────────────────────────────────────────────────
+CORR_WIN = 20
+WVMA_WIN = 20
+RSQR_WIN = 20
+SLOPE_WIN = 20
+RANK_WIN = 60
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  KBAR 族（6 个，日内结构，零窗口）
+# ══════════════════════════════════════════════════════════════════════
+
+def _kbar_today(o: float, h: float, l_: float, c: float) -> Dict[str, float]:
+    """单日 KBAR 6 因子，来自 Qlib Alpha158"""
+    o = max(o, EPS)
+    rng = max(h - l_, EPS)
+    return {
+        "kmid":  (c - o) / o,
+        "klen":  (h - l_) / o,
+        "kmid2": (c - o) / rng,
+        "kup":   (h - max(o, c)) / o,
+        "klow":  (min(o, c) - l_) / o,
+        "ksft":  (2 * c - h - l_) / o,
+    }
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  量价协同
+# ══════════════════════════════════════════════════════════════════════
+
+def _corr_price_volume(close: np.ndarray, volume: np.ndarray, win: int) -> float:
+    """Corr(close, log(volume+1), N) — Qlib CORR 因子"""
+    if len(close) < win:
+        return 0.0
+    c = close[-win:]
+    v = np.log(volume[-win:] + 1.0)
+    if np.std(c) < EPS or np.std(v) < EPS:
+        return 0.0
+    return float(np.corrcoef(c, v)[0, 1])
+
+
+def _wvma(close: np.ndarray, volume: np.ndarray, win: int) -> float:
+    """Std(|ret|×V, N) / Mean(|ret|×V, N) — Qlib WVMA 因子（放量波动异常度）"""
+    if len(close) < win + 1:
+        return 0.0
+    ret = np.abs(close[-win:] / (close[-win - 1:-1] + EPS) - 1)
+    rv = ret * volume[-win:]
+    mean_rv = rv.mean()
+    if mean_rv < EPS:
+        return 0.0
+    return float(rv.std() / mean_rv)
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  趋势回归（Slope / R²）
+# ══════════════════════════════════════════════════════════════════════
+
+def _trend_reg(close: np.ndarray, win: int):
+    """
+    过去 N 日 close 对时间 t 的线性回归
+    返回 (slope/close, r_squared)
+    """
+    if len(close) < win:
+        return 0.0, 0.0
+    y = close[-win:]
+    x = np.arange(win, dtype=float)
+    x_mean = x.mean()
+    y_mean = y.mean()
+    xd = x - x_mean
+    yd = y - y_mean
+    denom = (xd * xd).sum()
+    if denom < EPS or y_mean < EPS:
+        return 0.0, 0.0
+    slope = float((xd * yd).sum() / denom)
+    y_pred = slope * xd + y_mean
+    ss_res = ((y - y_pred) ** 2).sum()
+    ss_tot = (yd * yd).sum()
+    if ss_tot < EPS:
+        return 0.0, 0.0
+    r2 = float(1.0 - ss_res / ss_tot)
+    return slope / (close[-1] + EPS), max(0.0, r2)
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  时序位置
+# ══════════════════════════════════════════════════════════════════════
+
+def _rank_pct(close: np.ndarray, win: int) -> float:
+    """当前价在过去 N 日的百分位（0~1）— Qlib RANK 因子"""
+    if len(close) < win:
+        return 0.5
+    window = close[-win:]
+    cur = close[-1]
+    return float((window <= cur).sum() / win)
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  主入口
+# ══════════════════════════════════════════════════════════════════════
+
+def calc_qlib_factors(df: pd.DataFrame) -> Dict[str, float]:
+    """
+    计算 12 个核心 Qlib 因子（不含 TA-Lib 的 ADX/MFI）。
+
+    df: 升序 OHLCV DataFrame，列 Open/High/Low/Close/Volume
+        需要至少 RANK_WIN+1=61 根
+    """
+    result = {
+        "kmid": 0.0, "klen": 0.0, "kmid2": 0.0,
+        "kup": 0.0, "klow": 0.0, "ksft": 0.0,
+        "corr": 0.0, "wvma": 0.0,
+        "rsqr": 0.0, "slope": 0.0,
+        "rank": 0.5,
+    }
+    if df is None or len(df) < RANK_WIN + 1:
+        return result
+
+    o = float(df["Open"].iloc[-1])
+    h = float(df["High"].iloc[-1])
+    l_ = float(df["Low"].iloc[-1])
+    c = float(df["Close"].iloc[-1])
+
+    kbar = _kbar_today(o, h, l_, c)
+    result.update(kbar)
+
+    close = df["Close"].values.astype(float)
+    volume = df["Volume"].values.astype(float)
+
+    result["corr"] = _corr_price_volume(close, volume, CORR_WIN)
+    result["wvma"] = _wvma(close, volume, WVMA_WIN)
+
+    slope, r2 = _trend_reg(close, SLOPE_WIN)
+    result["slope"] = slope
+    result["rsqr"] = r2
+
+    result["rank"] = _rank_pct(close, RANK_WIN)
+
+    return result
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  评分合成（B / C 两种版本）
+# ══════════════════════════════════════════════════════════════════════
+
+def _sigmoid(x: float, k: float = 1.0) -> float:
+    """稳定 sigmoid，用于把任意数值压到 0~1"""
+    if x > 50 * k:
+        return 1.0
+    if x < -50 * k:
+        return 0.0
+    return 1.0 / (1.0 + np.exp(-x / k))
+
+
+def compose_kbar_score(f: Dict[str, float]) -> float:
+    """
+    KBAR 6 因子合成分（0~100）
+    偏好：阳线实体大、收盘靠上、下影长（下档支撑）、上影不过长
+    """
+    # 实体方向 + 实体占比 + 收盘位置（都正向）
+    bull_direction = _sigmoid(f["kmid"] * 20)                   # 实体方向
+    bull_body_pct = _sigmoid((f["kmid2"]) * 3)                  # 实体占振幅比
+    bull_ksft = _sigmoid(f["ksft"] * 20)                        # 收盘靠上
+    # 下影比上影长（正值加分，上影过长 klen 中的 kup 较大时扣）
+    wick_balance = _sigmoid((f["klow"] - f["kup"]) * 30)
+
+    score = (bull_direction + bull_body_pct + bull_ksft + wick_balance) / 4 * 100
+    return float(np.clip(score, 0, 100))
+
+
+def compose_volume_price_score(f: Dict[str, float]) -> float:
+    """
+    量价协同分（0~100）
+    CORR > 0：量跟价走（健康）；CORR < 0：量价背离（警惕）
+    WVMA 偏低：放量波动稳定；过高：异常剧烈（可能派发）
+    """
+    corr_score = _sigmoid(f["corr"] * 3) * 100                  # [-1,1] -> [0,100]
+    # WVMA 偏好在 0.5~1.5 之间（中等波动），极端都扣
+    wvma_val = f["wvma"]
+    wvma_score = 100.0 * max(0.0, 1.0 - abs(wvma_val - 1.0) / 2.0)
+    return float((corr_score * 0.6 + wvma_score * 0.4))
+
+
+def compose_trend_score(f: Dict[str, float]) -> float:
+    """
+    趋势回归分（0~100）
+    Slope > 0 + RSQR 高 = 平滑上涨，加分满；
+    Slope < 0 = 下跌，扣分；RSQR 低 = 震荡，中性
+    """
+    slope_score = _sigmoid(f["slope"] * 5000) * 100             # slope 数量级 ~1e-3
+    r2_weight = f["rsqr"]  # 0~1
+    return float(slope_score * r2_weight + 50 * (1 - r2_weight))
+
+
+def compose_rank_score(f: Dict[str, float]) -> float:
+    """
+    时序位置分（0~100）
+    60 日高位（rank>0.8）和低位（rank<0.2）都有价值；
+    这里偏好"中高位蓄势"（0.5~0.8 最优）
+    """
+    r = f["rank"]
+    if r <= 0.5:
+        # 低位 / 腰部：线性 0→50
+        return float(r * 100)
+    elif r <= 0.8:
+        # 中高位蓄势：最优
+        return float(100 - (0.8 - r) * 50 / 0.3)
+    else:
+        # 高位过热：扣分
+        return float(100 - (r - 0.8) * 150)
+
+
+def compose_quant_score_v7B(f: Dict[str, float], quant_score_v6: float) -> float:
+    """
+    B 组综合分 = 0.4 × v6原有 + 0.3 × KBAR + 0.3 × 量价
+    """
+    kbar_s = compose_kbar_score(f)
+    vp_s = compose_volume_price_score(f)
+    return float(0.4 * quant_score_v6 + 0.3 * kbar_s + 0.3 * vp_s)
+
+
+def compose_quant_score_v7C(f: Dict[str, float], quant_score_v6: float,
+                             adx: float = 22.0, mfi: float = 50.0) -> float:
+    """
+    C 组综合分 = (0.35×v6 + 0.25×KBAR + 0.15×量价 + 0.10×趋势+位置 + 0.15×MFI) × ADX门控
+    ADX < 20 → 0.7；ADX > 25 → 1.0；20~25 线性插值
+    """
+    kbar_s = compose_kbar_score(f)
+    vp_s = compose_volume_price_score(f)
+    trend_s = compose_trend_score(f)
+    rank_s = compose_rank_score(f)
+    trend_rank_s = (trend_s + rank_s) / 2
+
+    # MFI（0~100），低 MFI 代表超卖（加分），高 MFI 警惕
+    if mfi < 20:
+        mfi_s = 80.0   # 超卖反弹机会
+    elif mfi < 50:
+        mfi_s = 60.0 + (50 - mfi) * 0.4
+    elif mfi < 80:
+        mfi_s = 60.0 - (mfi - 50) * 1.0
+    else:
+        mfi_s = 20.0   # 超买警惕
+
+    raw = (
+        0.35 * quant_score_v6
+        + 0.25 * kbar_s
+        + 0.15 * vp_s
+        + 0.10 * trend_rank_s
+        + 0.15 * mfi_s
+    )
+
+    # ADX 门控
+    if adx < 20:
+        gate = 0.7
+    elif adx > 25:
+        gate = 1.0
+    else:
+        gate = 0.7 + (adx - 20) * 0.06   # 20→0.7, 25→1.0
+
+    return float(raw * gate)
+
+
+# ══════════════════════════════════════════════════════════════════════
+#  自测
+# ══════════════════════════════════════════════════════════════════════
+
+if __name__ == "__main__":
+    import time
+
+    # 合成一个 200 日 OHLCV
+    np.random.seed(42)
+    n = 200
+    closes = np.cumprod(1 + np.random.randn(n) * 0.02) * 100
+    highs = closes * (1 + np.abs(np.random.randn(n)) * 0.01)
+    lows = closes * (1 - np.abs(np.random.randn(n)) * 0.01)
+    opens = closes * (1 + np.random.randn(n) * 0.005)
+    volumes = np.random.randint(1_000_000, 5_000_000, size=n).astype(float)
+    dates = pd.date_range(end="2026-04-20", periods=n, freq="B")
+
+    df = pd.DataFrame({
+        "Open": opens, "High": highs, "Low": lows,
+        "Close": closes, "Volume": volumes,
+    }, index=dates)
+
+    t0 = time.time()
+    factors = calc_qlib_factors(df)
+    dt = (time.time() - t0) * 1000
+
+    print(f"单票耗时：{dt:.2f} ms")
+    print(f"因子输出：")
+    for k, v in factors.items():
+        print(f"  {k:8s} = {v:+.4f}")
+
+    # 合成分测试
+    print()
+    print(f"KBAR score:         {compose_kbar_score(factors):.1f}")
+    print(f"VolumePrice score:  {compose_volume_price_score(factors):.1f}")
+    print(f"Trend score:        {compose_trend_score(factors):.1f}")
+    print(f"Rank score:         {compose_rank_score(factors):.1f}")
+    print()
+    print(f"v7B total:          {compose_quant_score_v7B(factors, 50):.1f}")
+    print(f"v7C total:          {compose_quant_score_v7C(factors, 50, adx=22, mfi=45):.1f}")

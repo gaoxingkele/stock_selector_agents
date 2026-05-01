@@ -3248,6 +3248,7 @@ class DataEngine:
         from concurrent.futures import ThreadPoolExecutor, as_completed
         from pattern_detector import PatternDetector, _standardize_df, daily_to_weekly
         from trendline_scorer import calc_trendline_score
+        from long_term_scorer import calc_long_term_score
         from scipy.stats import percentileofscore
 
         if verbose:
@@ -3331,9 +3332,33 @@ class DataEngine:
                 print(f"  [警告] 龙虎榜加载失败: {e}")
 
         # ══════════════════════════════════════════════════════════════════
-        #  Phase 1: 全市场预筛 — 一次遍历，收集基本面合格的候选 + 市场广度
+        #  Step 0: 基本面硬过滤（市值[30亿,500亿] + 0<PE_TTM≤60）
+        #         point-in-time via tushare daily_basic，按 trade_date 本地缓存
         # ══════════════════════════════════════════════════════════════════
         codes = all_codes
+        try:
+            from config import load_config as _load_cfg
+            from fundamentals_cache import filter_universe as _step0_filter
+            _cfg = _load_cfg()
+            if _cfg.step0_enabled:
+                _step0_date = (cutoff_date or datetime.now().strftime("%Y%m%d")).replace("-", "")
+                _res = _step0_filter(
+                    codes, _step0_date,
+                    mv_low=_cfg.mv_low, mv_high=_cfg.mv_high,
+                    pe_max=_cfg.pe_max, pe_field=_cfg.pe_field,
+                )
+                codes = _res["kept"]
+                if verbose:
+                    print(f"\n  [Step0] 市值[{_cfg.mv_low/1e8:.0f}亿,{_cfg.mv_high/1e8:.0f}亿] + 0<{_cfg.pe_field}≤{_cfg.pe_max}")
+                    print(f"    剔除 {len(_res['excluded'])} 只 / 快照缺失降级保留 {len(_res['missing'])} 只 / "
+                          f"保留 {len(codes)} / {len(all_codes)} 只（source={_res['source']}）")
+        except Exception as _e:
+            if verbose:
+                print(f"  [Step0] 过滤失败，跳过：{_e}")
+
+        # ══════════════════════════════════════════════════════════════════
+        #  Phase 1: 全市场预筛 — 一次遍历，收集基本面合格的候选 + 市场广度
+        # ══════════════════════════════════════════════════════════════════
         prefiltered = []   # 通过预筛的候选（含完整数据）
         checked = 0
         failed = 0
@@ -3631,6 +3656,13 @@ class DataEngine:
         # ══════════════════════════════════════════════════════════════════
         #  Phase 2B: 形态潜力轮（全量候选跑形态检测）
         # ══════════════════════════════════════════════════════════════════
+        # 闭包里 XG 参数：Step0 没启用时也可能用上
+        try:
+            _cfg_xg = _cfg  # 复用 Step 0 已加载的 config
+        except NameError:
+            from config import load_config as _load_cfg2
+            _cfg_xg = _load_cfg2()
+
         def _run_pattern_track(candidates):
             """形态潜力轮：看空排除 + 看多加分，返回有价值的形态候选"""
             results = []
@@ -3677,12 +3709,64 @@ class DataEngine:
                     except Exception:
                         c["trendline_score"] = 0
 
+                    # 长线评分（周线+月线 KDJ/RSI）— 阶段1：仅输出字段，不影响入选
+                    try:
+                        lt = calc_long_term_score(std_df)
+                        c["long_term_score"]  = lt["long_term_score"]
+                        c["long_term_status"] = lt["long_term_status"]
+                        c["long_term_detail"] = lt["long_term_detail"]
+                        c["weekly_kdj_k"]  = lt["weekly_kdj_k"]
+                        c["weekly_kdj_d"]  = lt["weekly_kdj_d"]
+                        c["weekly_rsi"]    = lt["weekly_rsi"]
+                        c["monthly_kdj_k"] = lt["monthly_kdj_k"]
+                        c["monthly_kdj_d"] = lt["monthly_kdj_d"]
+                        c["monthly_rsi"]   = lt["monthly_rsi"]
+                    except Exception:
+                        c["long_term_score"] = 0
+
+                    # 徐昂古 XG 信号（软加分）：底部三重共振 + 量能 + 锚点时效
+                    c["xg_hit"] = False
+                    if _cfg_xg.xg_enabled:
+                        try:
+                            from xang_signal import compute_xg_from_df
+                            xg_res = compute_xg_from_df(
+                                std_df,
+                                vol_ratio=_cfg_xg.xg_vol_ratio,
+                                bwl_max=_cfg_xg.xg_bwl_max,
+                            )
+                            c["xg_hit"] = bool(xg_res.get("xg", False))
+                            c["xg_detail"] = xg_res
+                            if c["xg_hit"]:
+                                c["pattern_score"] = float(c.get("pattern_score", 0)) + _cfg_xg.xg_bonus
+                        except Exception:
+                            pass
+
+                    # LBC 局部底分类器（LGB-B 模型推理）
+                    c["lbc_prob"] = None
+                    c["lbc_hit"] = False
+                    if getattr(_cfg_xg, "lbc_enabled", False):
+                        try:
+                            from lbc_signal import LBCPredictor
+                            _lbc = LBCPredictor.load_default(
+                                str(Path(__file__).parent / _cfg_xg.lbc_model_path))
+                            p = _lbc.predict_from_df(std_df)
+                            if p is not None:
+                                c["lbc_prob"] = round(float(p), 4)
+                                c["lbc_hit"] = bool(p >= _cfg_xg.lbc_threshold)
+                                if c["lbc_hit"] and _cfg_xg.lbc_bonus > 0:
+                                    c["pattern_score"] = float(c.get("pattern_score", 0)) + _cfg_xg.lbc_bonus
+                        except Exception as e:
+                            logger.debug(f"[LBC] {c['code']} 推理失败: {e}")
+
                     if det_result["bearish_exclude"]:
                         excluded += 1
                         continue
 
-                    # 有看多形态 或 有趋势线突破信号 → 进入结果
-                    if det_result["bullish_score"] > 0 or c.get("trendline_score", 0) > 0:
+                    # 有看多形态 或 趋势线突破 或 XG 底部共振 或 LBC 命中 → 进入结果
+                    if (det_result["bullish_score"] > 0
+                        or c.get("trendline_score", 0) > 0
+                        or c.get("xg_hit", False)
+                        or c.get("lbc_hit", False)):
                         results.append(c)
 
                 except Exception as e:
@@ -3741,6 +3825,14 @@ class DataEngine:
                 merged[code]["pattern_exclude"] = c.get("pattern_exclude", False)
                 merged[code]["pattern_tags"] = c.get("pattern_tags", [])
                 merged[code]["pattern_list"] = c.get("pattern_list", [])
+                merged[code]["xg_hit"] = c.get("xg_hit", False)
+                if "xg_detail" in c:
+                    merged[code]["xg_detail"] = c["xg_detail"]
+                if "trendline_score" in c:
+                    merged[code]["trendline_score"] = c["trendline_score"]
+                if "lbc_prob" in c:
+                    merged[code]["lbc_prob"] = c["lbc_prob"]
+                    merged[code]["lbc_hit"] = c.get("lbc_hit", False)
             else:
                 # 仅形态轮选出 → 补充量化分（用预筛收集的特征计算）
                 if "quant_score" not in c:
@@ -3772,19 +3864,40 @@ class DataEngine:
             top_results.sort(key=lambda x: x["score"], reverse=True)
             # 最终截断
             final_n = max(20, min(200, int(len(prefiltered) * (0.10 if is_bull else top_pct))))
-            top_results = top_results[:final_n]
+
+            # B 方案：XG 预留席位 — 排序截断后无条件加回所有 XG=True
+            # LBC 高置信预留：lbc_prob >= 0.50 的票也加回（不依赖软加分）
+            all_candidates = top_results
+            truncated = top_results[:final_n]
+            in_top_codes = {c["code"] for c in truncated}
+            xg_supplement = [c for c in all_candidates
+                             if c.get("xg_hit", False) and c["code"] not in in_top_codes]
+            # LBC 高分票补位：概率 ≥ 0.50（大约对应 Top ~5% 水平）
+            lbc_supplement = [c for c in all_candidates
+                              if (c.get("lbc_prob") or 0) >= 0.50
+                              and c["code"] not in in_top_codes
+                              and c["code"] not in {x["code"] for x in xg_supplement}]
+            top_results = truncated + xg_supplement + lbc_supplement
 
         if verbose:
             if top_results:
                 scores = [c["score"] for c in top_results]
                 src_counts = {}
+                xg_count = 0
+                xg_supplement_count = 0
                 for c in top_results:
                     s = c.get("source", "?")
                     src_counts[s] = src_counts.get(s, 0) + 1
-                print(f"\n  [Phase3] 最终选出 {len(top_results)} 只")
+                    if c.get("xg_hit"):
+                        xg_count += 1
+                xg_supplement_count = len(xg_supplement) if 'xg_supplement' in dir() else 0
+                lbc_supplement_count = len(lbc_supplement) if 'lbc_supplement' in dir() else 0
+                lbc_count = sum(1 for c in top_results if c.get("lbc_hit"))
+                print(f"\n  [Phase3] 最终选出 {len(top_results)} 只"
+                      f"（XG 预留 +{xg_supplement_count}, LBC 预留 +{lbc_supplement_count}）")
                 print(f"       得分范围: {min(scores):.1f} ~ {max(scores):.1f}")
                 src_str = " | ".join(f"{k}={v}" for k, v in sorted(src_counts.items()))
-                print(f"       来源: {src_str}")
+                print(f"       来源: {src_str}  XG 命中: {xg_count}  LBC 命中: {lbc_count}")
                 with_pattern = sum(1 for c in top_results if c.get("pattern_score", 0) > 0)
                 print(f"       有形态加分: {with_pattern} 只")
             else:

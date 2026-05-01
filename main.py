@@ -1179,6 +1179,7 @@ def cross_validate_with_l1(
             pick["l1_score"] = l1.get("score", 0)
             pick["l1_source"] = l1.get("source", "quant")
             pick["l1_forms"] = l1.get("pattern_list", []) or []
+            pick["xg_hit"] = bool(l1.get("xg_hit", False))
             # 共识加分：通过 L1 +8，若双轮共识再 +7
             bonus = 8
             if pick["l1_source"] == "dual":
@@ -1616,7 +1617,8 @@ def format_final_report(
             bonus = fi.get("consensus_bonus", 0)
             src_cn = {"dual": "双轮共识", "quant": "量化轮", "pattern": "形态轮"}.get(l1_src, l1_src)
             forms_str = ("，形态: " + ",".join(l1_forms[:3])) if l1_forms else ""
-            lines.append(f"    L1量化: ✓通过 ({src_cn}，L1分={l1_score:.0f}，共识+{bonus}){forms_str}")
+            xg_tag = " 🎯XG" if fi.get("xg_hit") else ""
+            lines.append(f"    L1量化: ✓通过 ({src_cn}，L1分={l1_score:.0f}，共识+{bonus}){forms_str}{xg_tag}")
         else:
             lines.append(f"    L1量化: ✗未通过（纯LLM推荐，建议降权）")
 

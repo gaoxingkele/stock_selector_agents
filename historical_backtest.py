@@ -45,14 +45,30 @@ BT_DIR.mkdir(parents=True, exist_ok=True)
 BT_RESULTS_PATH = BT_DIR / "results.json"
 BT_REPORT_PATH  = BT_DIR / "report.md"
 
+# v7 因子回测：按 factor_set 分别保存
+FACTOR_SET_CHOICES = ("v6", "v7B", "v7C")
+
+def results_path_for(factor_set: str) -> Path:
+    """按 factor_set 返回 results 文件路径"""
+    if factor_set == "v6":
+        return BT_RESULTS_PATH
+    return BT_DIR / f"results_{factor_set}.json"
+
+def checkpoint_path_for(factor_set: str) -> Path:
+    """按 factor_set 返回 checkpoint 文件路径"""
+    if factor_set == "v6":
+        return BT_DIR / "checkpoint.json"
+    return BT_DIR / f"checkpoint_{factor_set}.json"
+
 
 # ═══════════════════════════════════════════════════════════════════════════
 #  交易日历
 # ═══════════════════════════════════════════════════════════════════════════
 
-def get_trading_calendar(months: int = 12) -> List[str]:
+def get_trading_calendar(months: int = 12, sample: int = 0) -> List[str]:
     """
-    获取过去 N 个月内的交易日（YYYYMMDD），过滤出周一=0、周三=2、周五=4。
+    获取过去 N 个月内的交易日（YYYYMMDD）。
+    sample=0: 只保留周一/三/五；sample>0: 从全部交易日中随机抽样 N 个。
     数据来源: akshare tool_trade_date_hist_sina（缓存到本地）
     """
     cache_path = BT_DIR / "trading_calendar.json"
@@ -65,7 +81,7 @@ def get_trading_calendar(months: int = 12) -> List[str]:
             if cached.get("date") == today_str:
                 all_dates = cached["dates"]
                 print(f"  [日历] 使用缓存（{len(all_dates)} 个交易日）")
-                return _filter_weekdays(all_dates, months)
+                return _filter_weekdays(all_dates, months, sample=sample)
         except Exception:
             pass
 
@@ -80,23 +96,44 @@ def get_trading_calendar(months: int = 12) -> List[str]:
             encoding="utf-8"
         )
         print(f"  [日历] 从 akshare 获取 {len(dates)} 个交易日")
-        return _filter_weekdays(dates, months)
+        return _filter_weekdays(dates, months, sample=sample)
     except Exception as e:
         print(f"  [日历] akshare 获取失败: {e}，使用粗略估算")
         return _fallback_calendar(months)
 
 
-def _filter_weekdays(all_dates: List[str], months: int) -> List[str]:
-    """保留过去 months 个月的周一(0)、周三(2)、周五(4)"""
+def _filter_weekdays(all_dates: List[str], months: int,
+                     sample: int = 0) -> List[str]:
+    """保留过去 months 个月的交易日。
+    sample=0（默认）: 只取周一/三/五；sample>0: 从全部交易日中随机抽样 N 个。
+    """
     cutoff = (datetime.now() - timedelta(days=months * 31)).strftime("%Y%m%d")
     today_str = datetime.now().strftime("%Y%m%d")
-    result = []
+    pool = []
     for d in all_dates:
         if d < cutoff or d >= today_str:
             continue
+        pool.append(d)
+
+    if sample > 0:
+        import random
+        # 末尾留 60 个交易日给 T+60 评估
+        if len(pool) > 60:
+            eligible = pool[:-60]
+        else:
+            eligible = pool
+        if sample >= len(eligible):
+            result = eligible
+        else:
+            result = sorted(random.sample(eligible, sample))
+        return result
+
+    # 默认：只保留周一/三/五
+    result = []
+    for d in pool:
         try:
             dt = datetime.strptime(d, "%Y%m%d")
-            if dt.weekday() in (0, 2, 4):  # Mon, Wed, Fri
+            if dt.weekday() in (0, 2, 4):
                 result.append(d)
         except ValueError:
             continue
@@ -211,19 +248,58 @@ def _compute_rps(cache: TdxCache, codes: List[str],
 
 
 def l1_filter_at_date(cache: TdxCache, codes: List[str],
-                      cutoff_date: str, top_pct: float = 0.05) -> List[Dict]:
+                      cutoff_date: str, top_pct: float = 0.05,
+                      factor_set: str = "v6") -> List[Dict]:
     """
-    L1 v5 双轮并行架构（与 data_engine.L1_quant_filter 对齐）。
+    L1 v6 双轮并行架构（与 data_engine.L1_quant_filter 对齐）。
 
     Phase 1: 全市场预筛（流动性+连续大阴），读500日数据
-    Phase 2A: 量化强势轮（RPS+技术指标）
+    Phase 2A: 量化强势轮（RPS+技术指标 + 可选 v7 Qlib/TA-Lib 因子）
     Phase 2B: 形态潜力轮（日线+周线形态识别）
-    Phase 3: 合并去重 + 综合排序
+    Phase 3: 合并去重 + 综合排序（根据 factor_set 选择 quant_score 源）
+
+    factor_set:
+      "v6"  - 仅用原 quant_score 排序（baseline）
+      "v7B" - 用 quant_score_v7B 排序（+KBAR6 +CORR/WVMA）
+      "v7C" - 用 quant_score_v7C 排序（v7B +RSQR/Slope/RANK +ADX门控 +MFI）
     """
     from concurrent.futures import ThreadPoolExecutor
     from scipy.stats import percentileofscore
     from pattern_detector import PatternDetector, _standardize_df, daily_to_weekly
     from trendline_scorer import calc_trendline_score
+    from long_term_scorer import calc_long_term_score
+    from factor_lib import (
+        calc_qlib_factors,
+        compose_quant_score_v7B,
+        compose_quant_score_v7C,
+    )
+    from talib_factors import calc_talib_factors
+
+    # ══════════════════════════════════════════════════════════════════
+    #  回测 config 加载（Step 0 + XG 软加分参数）
+    # ══════════════════════════════════════════════════════════════════
+    from config import load_config as _load_cfg_bt
+    _bt_cfg = _load_cfg_bt()
+
+    # ══════════════════════════════════════════════════════════════════
+    #  Step 0: 基本面硬过滤（point-in-time via tushare daily_basic）
+    # ══════════════════════════════════════════════════════════════════
+    if _bt_cfg.step0_enabled:
+        try:
+            from fundamentals_cache import filter_universe as _step0_filter
+            _step0_date = cutoff_date.replace("-", "")
+            _res = _step0_filter(
+                codes, _step0_date,
+                mv_low=_bt_cfg.mv_low, mv_high=_bt_cfg.mv_high,
+                pe_max=_bt_cfg.pe_max, pe_field=_bt_cfg.pe_field,
+            )
+            _before = len(codes)
+            codes = _res["kept"]
+            # 静默（回测里循环多日），仅在发现降级时警告
+            if _res["source"] == "missing":
+                pass  # tushare 无数据，不打印以免刷屏
+        except Exception:
+            pass
 
     # ══════════════════════════════════════════════════════════════════
     #  Phase 1: 预筛（流动性+大阴），收集特征
@@ -464,8 +540,54 @@ def l1_filter_at_date(cache: TdxCache, codes: List[str],
 
         sorted_cands = sorted(candidates, key=lambda x: x["quant_score"], reverse=True)
         pct = 0.10 if is_bull_mode else top_pct
-        n = max(20, min(200, int(len(sorted_cands) * pct)))
-        return sorted_cands[:n]
+        # 稍微放宽 Top N（1.5x），v7 重排序后可能提拔新候选
+        n = max(20, min(300, int(len(sorted_cands) * pct * 1.5)))
+        top_cands = sorted_cands[:n]
+
+        # ── v7 因子计算（对 Top N 候选）────────────────────────────────
+        # 不论 factor_set，都算 v7 字段，便于后续分析相关性
+        for c in top_cands:
+            try:
+                raw = c.get("_df_raw")
+                if raw is None or len(raw) < 65:
+                    c["quant_score_v7B"] = c["quant_score"]
+                    c["quant_score_v7C"] = c["quant_score"]
+                    continue
+                std_df = _standardize_df(raw.copy())
+                if not isinstance(std_df.index, pd.DatetimeIndex):
+                    if "date" in std_df.columns:
+                        std_df.index = pd.to_datetime(std_df["date"])
+                    elif "日期" in std_df.columns:
+                        std_df.index = pd.to_datetime(std_df["日期"])
+                    else:
+                        std_df.index = pd.to_datetime(std_df.index)
+
+                qf = calc_qlib_factors(std_df)
+                tf = calc_talib_factors(std_df)
+                c["qlib_factors"] = {k: round(float(v), 4) for k, v in qf.items()}
+                c["adx"] = float(tf["adx"]) if not np.isnan(tf["adx"]) else None
+                c["mfi"] = float(tf["mfi"]) if not np.isnan(tf["mfi"]) else None
+                adx_val = c["adx"] if c["adx"] is not None else 22.0
+                mfi_val = c["mfi"] if c["mfi"] is not None else 50.0
+                c["quant_score_v7B"] = round(
+                    compose_quant_score_v7B(qf, c["quant_score"]), 1)
+                c["quant_score_v7C"] = round(
+                    compose_quant_score_v7C(qf, c["quant_score"],
+                                            adx=adx_val, mfi=mfi_val), 1)
+            except Exception:
+                c["quant_score_v7B"] = c["quant_score"]
+                c["quant_score_v7C"] = c["quant_score"]
+
+        # 根据 factor_set 重排序 Top N
+        q_key = {
+            "v6": "quant_score",
+            "v7B": "quant_score_v7B",
+            "v7C": "quant_score_v7C",
+        }.get(factor_set, "quant_score")
+        top_cands = sorted(top_cands, key=lambda x: x.get(q_key, 0), reverse=True)
+        # 收窄回正常 Top N
+        final_n = max(20, min(200, int(len(sorted_cands) * pct)))
+        return top_cands[:final_n]
 
     # ══════════════════════════════════════════════════════════════════
     #  Phase 2B: 形态潜力轮
@@ -514,12 +636,46 @@ def l1_filter_at_date(cache: TdxCache, codes: List[str],
                 except Exception:
                     c["trendline_score"] = 0
 
+                # 长线评分（周线+月线 KDJ/RSI）— 阶段1：仅输出字段，不影响入选
+                try:
+                    lt = calc_long_term_score(std_df)
+                    c["long_term_score"]  = lt["long_term_score"]
+                    c["long_term_status"] = lt["long_term_status"]
+                    c["long_term_detail"] = lt["long_term_detail"]
+                    c["weekly_kdj_k"]  = lt["weekly_kdj_k"]
+                    c["weekly_kdj_d"]  = lt["weekly_kdj_d"]
+                    c["weekly_rsi"]    = lt["weekly_rsi"]
+                    c["monthly_kdj_k"] = lt["monthly_kdj_k"]
+                    c["monthly_kdj_d"] = lt["monthly_kdj_d"]
+                    c["monthly_rsi"]   = lt["monthly_rsi"]
+                except Exception:
+                    c["long_term_score"] = 0
+
+                # 徐昂古 XG 信号（软加分）
+                c["xg_hit"] = False
+                if _bt_cfg.xg_enabled:
+                    try:
+                        from xang_signal import compute_xg_from_df
+                        xg_res = compute_xg_from_df(
+                            std_df,
+                            vol_ratio=_bt_cfg.xg_vol_ratio,
+                            bwl_max=_bt_cfg.xg_bwl_max,
+                        )
+                        c["xg_hit"] = bool(xg_res.get("xg", False))
+                        c["xg_detail"] = xg_res
+                        if c["xg_hit"]:
+                            c["pattern_score"] = float(c.get("pattern_score", 0)) + _bt_cfg.xg_bonus
+                    except Exception:
+                        pass
+
                 if det_result["bearish_exclude"]:
                     excluded += 1
                     continue
 
-                # 有看多形态 或 有趋势线突破信号 → 进入结果
-                if det_result["bullish_score"] > 0 or c.get("trendline_score", 0) > 0:
+                # 有看多形态 或 趋势线突破 或 XG 底部共振 → 进入结果
+                if (det_result["bullish_score"] > 0
+                    or c.get("trendline_score", 0) > 0
+                    or c.get("xg_hit", False)):
                     results.append(c)
             except Exception:
                 pass
@@ -553,6 +709,11 @@ def l1_filter_at_date(cache: TdxCache, codes: List[str],
             merged[code]["pattern_exclude"] = c.get("pattern_exclude", False)
             merged[code]["pattern_tags"] = c.get("pattern_tags", [])
             merged[code]["pattern_list"] = c.get("pattern_list", [])
+            merged[code]["xg_hit"] = c.get("xg_hit", False)
+            if "xg_detail" in c:
+                merged[code]["xg_detail"] = c["xg_detail"]
+            if "trendline_score" in c:
+                merged[code]["trendline_score"] = c["trendline_score"]
         else:
             if "quant_score" not in c:
                 c["quant_score"] = 0
@@ -568,19 +729,33 @@ def l1_filter_at_date(cache: TdxCache, codes: List[str],
 
     top_results = list(merged.values())
     if top_results:
-        max_quant = max(c.get("quant_score", 0) for c in top_results) or 1
+        # 根据 factor_set 选择 quant_score 源
+        q_key = {
+            "v6": "quant_score",
+            "v7B": "quant_score_v7B",
+            "v7C": "quant_score_v7C",
+        }.get(factor_set, "quant_score")
+        max_quant = max(c.get(q_key, 0) for c in top_results) or 1
         for c in top_results:
-            qs = c.get("quant_score", 0) / max_quant * 100
+            qs = c.get(q_key, 0) / max_quant * 100
             ps = c.get("pattern_score", 0)
             ps_norm = min(100, ps * 100 / 70) if ps > 0 else 0
             c["score"] = round(qs * 0.6 + ps_norm * 0.4, 1)
             if c.get("source") == "dual":
                 c["score"] = round(c["score"] + 10, 1)
             c["market_regime"] = market_regime
+            c["factor_set"] = factor_set
 
         top_results.sort(key=lambda x: x["score"], reverse=True)
         final_n = max(20, min(200, int(len(prefiltered) * (0.10 if is_bull else top_pct))))
-        top_results = top_results[:final_n]
+
+        # B 方案：XG 预留席位 — 排序前先记录 XG=True 候选，截断后补回
+        all_candidates = top_results
+        truncated = top_results[:final_n]
+        in_top_codes = {c["code"] for c in truncated}
+        xg_supplement = [c for c in all_candidates
+                         if c.get("xg_hit", False) and c["code"] not in in_top_codes]
+        top_results = truncated + xg_supplement
 
     # 清理内部字段
     for c in top_results:
@@ -1021,9 +1196,15 @@ class HistoricalBacktest:
     评估后续 T+3/T+5/T+8/T+20/T+60 表现，生成管线改进建议。
     """
 
-    def __init__(self, months: int = 12, verbose: bool = True):
+    def __init__(self, months: int = 12, verbose: bool = True, sample: int = 0,
+                 factor_set: str = "v6", dates_from: str = ""):
         self.months  = months
         self.verbose = verbose
+        self.sample  = sample
+        self.factor_set = factor_set
+        self.dates_from = dates_from
+        self.results_path = results_path_for(factor_set)
+        self.checkpoint_path = checkpoint_path_for(factor_set)
         self._de     = None
         self._cache  = None
         self._codes  = []
@@ -1075,8 +1256,21 @@ class HistoricalBacktest:
         """
         t0 = time.time()
 
+        # 阶段1: 市场择时元信息（基于上证指数）
+        try:
+            from market_regime import classify_market_regime
+            regime = classify_market_regime(self._cache._de._tdx, cutoff_date)
+            index_regime      = regime.regime
+            index_regime_reason = regime.reason
+            index_indicators  = regime.indicators
+        except Exception as e:
+            index_regime = "震荡"
+            index_regime_reason = f"error: {e}"
+            index_indicators = {}
+
         # L1
-        l1 = l1_filter_at_date(self._cache, self._codes, cutoff_date)
+        l1 = l1_filter_at_date(self._cache, self._codes, cutoff_date,
+                               factor_set=self.factor_set)
 
         # L2（P1改进：综合评分 + Top30 排名）
         l2 = l2_score_and_rank(self._cache, l1, cutoff_date)
@@ -1087,6 +1281,31 @@ class HistoricalBacktest:
         rec_prices_l1 = {item["code"]: item["close"] for item in l1}
         rec_prices_l2 = {item["code"]: item["close"] for item in l2}
 
+        # 保存候选股关键评分字段（用于阶段2相关性分析）
+        detail_fields = [
+            "quant_score", "quant_score_v7B", "quant_score_v7C",
+            "pattern_score", "trendline_score",
+            "long_term_score", "long_term_status",
+            "weekly_kdj_k", "weekly_kdj_d", "weekly_rsi",
+            "monthly_kdj_k", "monthly_kdj_d", "monthly_rsi",
+            "qlib_factors", "adx", "mfi",
+            "source",
+            "xg_hit",            # 徐昂古信号命中标记
+        ]
+        l1_details = {
+            item["code"]: {k: item.get(k) for k in detail_fields if k in item}
+            for item in l1
+        }
+        # 记录 XG 加分值（用于 P3 敏感性离线反推 pattern_score_raw）
+        try:
+            from config import load_config as _lc
+            _xg_bonus_used = _lc().xg_bonus
+        except Exception:
+            _xg_bonus_used = 0.0
+
+        # L1 数量风险标记（阶段1：仅标记不干预）
+        over_selection = len(l1) > 150
+
         result = {
             "cutoff_date": cutoff_date,
             "weekday":     datetime.strptime(cutoff_date, "%Y%m%d").strftime("%A"),
@@ -1094,15 +1313,23 @@ class HistoricalBacktest:
             "l2_count":    len(l2),
             "l1_codes":    [i["code"] for i in l1],
             "l2_codes":    [i["code"] for i in l2],
+            "l1_details":  l1_details,
+            "xg_bonus_used": _xg_bonus_used,
             "rec_prices_l1": rec_prices_l1,
             "rec_prices_l2": rec_prices_l2,
             "scan_seconds": round(elapsed, 1),
             "perf_l1":  None,  # 填充于 evaluate() 阶段
             "perf_l2":  None,
+            # 阶段1 市场择时元信息
+            "index_regime":        index_regime,
+            "index_regime_reason": index_regime_reason,
+            "index_indicators":    index_indicators,
+            "over_selection":      over_selection,
         }
 
         if self.verbose:
-            print(f"  [{cutoff_date}] L1={len(l1)} L2={len(l2)}  ({elapsed:.1f}s)")
+            flag = f" [⚠{index_regime}|数量{len(l1)}{'!' if over_selection else ''}]"
+            print(f"  [{cutoff_date}] L1={len(l1)} L2={len(l2)}  ({elapsed:.1f}s){flag}")
 
         return result
 
@@ -1139,7 +1366,8 @@ class HistoricalBacktest:
         5. 保存结果
         """
         print(f"\n{'='*65}")
-        print(f"  历史回测 — 过去 {self.months} 个月每周一/三/五")
+        print(f"  历史回测 — 过去 {self.months} 个月")
+        print(f"  Factor Set: {self.factor_set}  Results: {self.results_path.name}")
         print(f"  数据层：TDX 本地（point-in-time，无未来泄露）")
         print(f"  L1=蓄势预过滤(RPS中位+ATR收窄+MA多头)  L2=缠论买点确认+Top30")
         print(f"{'='*65}\n")
@@ -1150,16 +1378,36 @@ class HistoricalBacktest:
 
         # 交易日历
         print("\n[步骤2] 生成交易日历…")
-        dates = get_trading_calendar(self.months)
-        print(f"  共 {len(dates)} 个回测日期（周一/三/五）")
+        if self.dates_from:
+            src = results_path_for(self.dates_from)
+            if not src.exists():
+                raise RuntimeError(f"dates_from={self.dates_from} 不存在: {src}")
+            raw = json.loads(src.read_text(encoding="utf-8"))
+            dates = sorted({r["cutoff_date"] for r in raw})
+            mode = f"复用 {self.dates_from} 日期集"
+            print(f"  共 {len(dates)} 个回测日期（{mode}）")
+        else:
+            dates = get_trading_calendar(self.months, sample=self.sample)
+            mode = f"随机抽样 {self.sample} 个" if self.sample > 0 else "周一/三/五"
+            print(f"  共 {len(dates)} 个回测日期（{mode}）")
 
         # 加载已有结果（增量模式：跳过已经扫描过的日期）
         existing = {}
-        if BT_RESULTS_PATH.exists():
+        if self.results_path.exists():
             try:
-                raw = json.loads(BT_RESULTS_PATH.read_text(encoding="utf-8"))
+                raw = json.loads(self.results_path.read_text(encoding="utf-8"))
                 existing = {r["cutoff_date"]: r for r in raw}
                 print(f"  已有 {len(existing)} 条缓存，跳过重复扫描")
+            except Exception:
+                pass
+
+        # 加载 checkpoint（记录已完成日期，用于断点续传）
+        completed_dates = set()
+        if self.checkpoint_path.exists():
+            try:
+                ck = json.loads(self.checkpoint_path.read_text(encoding="utf-8"))
+                completed_dates = set(ck.get("completed_dates", []))
+                print(f"  [checkpoint] 已完成 {len(completed_dates)} 日")
             except Exception:
                 pass
 
@@ -1205,7 +1453,7 @@ class HistoricalBacktest:
 
         # 保存
         self._save(list(existing.values()))
-        print(f"\n  结果已保存: {BT_RESULTS_PATH}")
+        print(f"\n  结果已保存: {self.results_path}")
 
         return list(existing.values())
 
@@ -1214,7 +1462,7 @@ class HistoricalBacktest:
         safe = []
         for r in results:
             safe.append({k: v for k, v in r.items() if k not in ("df",)})
-        tmp = BT_RESULTS_PATH.with_suffix(".tmp")
+        tmp = self.results_path.with_suffix(".tmp")
         try:
             tmp.write_text(
                 json.dumps(safe, ensure_ascii=False, indent=2, default=str),
@@ -1223,9 +1471,9 @@ class HistoricalBacktest:
             # 重命名（原子操作），如果目标被锁则重试
             for _ in range(3):
                 try:
-                    if BT_RESULTS_PATH.exists():
-                        BT_RESULTS_PATH.unlink()
-                    tmp.rename(BT_RESULTS_PATH)
+                    if self.results_path.exists():
+                        self.results_path.unlink()
+                    tmp.rename(self.results_path)
                     break
                 except PermissionError:
                     import time as _t; _t.sleep(1)
@@ -1492,21 +1740,34 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="A股选股系统 — 历史回测（管线B量化层）")
     parser.add_argument("--months",      type=int, default=12,
                         help="回测月数（默认12）")
+    parser.add_argument("--sample",      type=int, default=0,
+                        help="随机抽样 N 个交易日（默认0=周一/三/五全量）")
     parser.add_argument("--report-only", action="store_true",
                         help="仅根据已有结果生成报告，不重新扫描")
     parser.add_argument("--quiet",       action="store_true",
                         help="减少输出")
+    parser.add_argument("--factor-set",  type=str, default="v6",
+                        choices=list(FACTOR_SET_CHOICES),
+                        help="因子组（v6 基线 / v7B 日内+量价 / v7C 全因子+ADX门控）")
+    parser.add_argument("--dates-from",  type=str, default="",
+                        choices=["", *FACTOR_SET_CHOICES],
+                        help="复用指定 factor_set 的日期集（对齐对比时使用）")
     args = parser.parse_args()
 
+    results_path = results_path_for(args.factor_set)
+
     if args.report_only:
-        if not BT_RESULTS_PATH.exists():
-            print("  [错误] 未找到回测结果文件，请先运行回测")
+        if not results_path.exists():
+            print(f"  [错误] 未找到回测结果文件 {results_path}，请先运行回测")
             sys.exit(1)
-        results = json.loads(BT_RESULTS_PATH.read_text(encoding="utf-8"))
+        results = json.loads(results_path.read_text(encoding="utf-8"))
         print(generate_report(results))
         print(f"\n  报告已保存: {BT_REPORT_PATH}")
     else:
-        bt = HistoricalBacktest(months=args.months, verbose=not args.quiet)
+        bt = HistoricalBacktest(months=args.months, verbose=not args.quiet,
+                                sample=args.sample,
+                                factor_set=args.factor_set,
+                                dates_from=args.dates_from)
         results = bt.run()
         print("\n" + "=" * 65)
         report = generate_report(results)
