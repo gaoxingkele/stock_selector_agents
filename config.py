@@ -9,7 +9,7 @@ A股多智能体选股系统 - 配置模块
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from dotenv import load_dotenv
 
@@ -116,13 +116,32 @@ class Config:
     tdx_dir: str = "d:/tdx"   # 本地通达信安装目录
 
     # ─────────────────────────────────────────────────────────────
-    # Step 0 基本面硬过滤（徐昂古特性：市值+PE 点位过滤）
+    # Step 0 基本面过滤（市值 + PE）
+    # mv_mode='soft': 仅 mv_low(壳股线) + PE 硬过滤；mv_high 不生效，
+    #                 上限改为 Phase 3 综合分上的市值分桶权重（不剔除大盘股）
+    # mv_mode='hard': 旧行为，mv_low/mv_high 均硬截断（兼容回测对比）
     # ─────────────────────────────────────────────────────────────
-    mv_low: float = 30e8         # 30 亿
-    mv_high: float = 500e8       # 500 亿
-    pe_max: float = 60.0         # PE_TTM 上限
+    mv_mode: str = "soft"        # 'soft' | 'hard'
+    mv_low: float = 20e8         # 20 亿（壳股线，软/硬模式都生效）
+    mv_high: float = 500e8       # 500 亿（仅 mv_mode='hard' 时生效）
+    pe_max: float = 60.0         # PE_TTM 上限（与市值无关的垃圾股逻辑，始终硬过滤）
     pe_field: str = "pe_ttm"     # 主口径：pe_ttm（滚动 12 月）
     step0_enabled: bool = True   # Step 0 总开关（回测/实盘可独立切）
+
+    # 市值分桶权重（mv_mode='soft' 时在 L1 Phase 3 综合分上乘）
+    # 反推依据：V3_60m 5y Top 20 命中率 / 基线 18.5%
+    #   30-50 亿  20.4% → 1.10
+    #   50-100 亿 18.4% → 1.00
+    #   100-300 亿 18.0% → 0.97
+    # 上下两端无 V3_60m 直接数据，按命中率单调递减外推（保守）
+    mv_bin_weights: List[Tuple[float, float, float]] = field(default_factory=lambda: [
+        (20e8,    30e8,            0.95),   # 外推（壳股临界）
+        (30e8,    50e8,            1.10),   # V3_60m 命中 20.4%
+        (50e8,    100e8,           1.00),   # V3_60m 命中 18.4%
+        (100e8,   300e8,           0.97),   # V3_60m 命中 18.0%
+        (300e8,   1000e8,          0.95),   # 外推
+        (1000e8,  float("inf"),    0.93),   # 外推（超大盘）
+    ])
 
     # 徐昂古 XG 信号（L1 形态潜力轮）
     # 已切换到 B 方案：XG=True 在 Phase 3 排序后预留席位，不依赖软加分

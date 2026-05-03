@@ -3332,24 +3332,34 @@ class DataEngine:
                 print(f"  [警告] 龙虎榜加载失败: {e}")
 
         # ══════════════════════════════════════════════════════════════════
-        #  Step 0: 基本面硬过滤（市值[30亿,500亿] + 0<PE_TTM≤60）
-        #         point-in-time via tushare daily_basic，按 trade_date 本地缓存
+        #  Step 0: 基本面过滤
+        #    soft 模式: mv≥20亿(壳股线) + 0<PE_TTM≤60；mv 上限改为 Phase 3 分桶权重
+        #    hard 模式: mv∈[mv_low, mv_high] + PE 同上 (兼容旧逻辑)
+        #  point-in-time via tushare daily_basic，按 trade_date 本地缓存
         # ══════════════════════════════════════════════════════════════════
         codes = all_codes
+        _cfg = None
+        _mv_map: Dict[str, float] = {}
         try:
             from config import load_config as _load_cfg
             from fundamentals_cache import filter_universe as _step0_filter
             _cfg = _load_cfg()
             if _cfg.step0_enabled:
                 _step0_date = (cutoff_date or datetime.now().strftime("%Y%m%d")).replace("-", "")
+                _is_soft = getattr(_cfg, "mv_mode", "hard") == "soft"
+                _step0_high = None if _is_soft else _cfg.mv_high
                 _res = _step0_filter(
                     codes, _step0_date,
-                    mv_low=_cfg.mv_low, mv_high=_cfg.mv_high,
+                    mv_low=_cfg.mv_low, mv_high=_step0_high,
                     pe_max=_cfg.pe_max, pe_field=_cfg.pe_field,
                 )
                 codes = _res["kept"]
+                _mv_map = _res.get("mv_map", {}) or {}
                 if verbose:
-                    print(f"\n  [Step0] 市值[{_cfg.mv_low/1e8:.0f}亿,{_cfg.mv_high/1e8:.0f}亿] + 0<{_cfg.pe_field}≤{_cfg.pe_max}")
+                    if _is_soft:
+                        print(f"\n  [Step0] mv≥{_cfg.mv_low/1e8:.0f}亿(soft) + 0<{_cfg.pe_field}≤{_cfg.pe_max}（mv 上限改 Phase3 分桶权重）")
+                    else:
+                        print(f"\n  [Step0] 市值[{_cfg.mv_low/1e8:.0f}亿,{_cfg.mv_high/1e8:.0f}亿] + 0<{_cfg.pe_field}≤{_cfg.pe_max}")
                     print(f"    剔除 {len(_res['excluded'])} 只 / 快照缺失降级保留 {len(_res['missing'])} 只 / "
                           f"保留 {len(codes)} / {len(all_codes)} 只（source={_res['source']}）")
         except Exception as _e:
@@ -3860,6 +3870,18 @@ class DataEngine:
                 # 双轮共识额外加分（两轮都选中说明既有动量又有形态）
                 if c.get("source") == "dual":
                     c["score"] = round(c["score"] + 10, 1)
+
+            # 市值分桶权重 (mv_mode='soft' 时按 V3_60m 5y 命中率分桶加权)
+            if _cfg is not None and getattr(_cfg, "mv_mode", "hard") == "soft" and _mv_map:
+                for c in top_results:
+                    mv = _mv_map.get(c["code"], 0)
+                    if mv > 0:
+                        for lo, hi, w in _cfg.mv_bin_weights:
+                            if lo <= mv < hi:
+                                c["score"] = round(c["score"] * w, 1)
+                                c["mv_bin_weight"] = w
+                                c["total_mv"] = mv
+                                break
 
             top_results.sort(key=lambda x: x["score"], reverse=True)
             # 最终截断

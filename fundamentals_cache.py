@@ -91,8 +91,8 @@ def filter_universe(
     codes: list,
     date_str: str,
     mv_low: float,
-    mv_high: float,
-    pe_max: float,
+    mv_high: Optional[float] = None,
+    pe_max: float = 60.0,
     pe_field: str = "pe_ttm",
 ) -> dict:
     """
@@ -100,7 +100,8 @@ def filter_universe(
 
     codes: 6 位股票代码列表（如 ['600000', '000001']）
     date_str: 'YYYYMMDD'
-    mv_low/mv_high: 市值上下限（元，即 30e8=30亿）
+    mv_low: 市值下限（元，即 20e8=20亿）
+    mv_high: 市值上限（元）；传 None 表示不设上限（soft 模式）
     pe_max: PE 上限
     pe_field: 'pe' 或 'pe_ttm'
 
@@ -110,7 +111,8 @@ def filter_universe(
         "excluded": List[str],           # 明确被剔除的 codes
         "missing": List[str],            # 缓存里找不到的 codes（降级保留，归入 kept）
         "total_universe": int,           # 当日 daily_basic 总股票数
-        "source": "cache" | "tushare" | "missing"
+        "source": "cache" | "tushare" | "missing",
+        "mv_map": Dict[str, float],      # code → 总市值（元），用于下游分桶权重
       }
     """
     df = get_basic_at_date(date_str)
@@ -122,6 +124,7 @@ def filter_universe(
             "missing": list(codes),
             "total_universe": 0,
             "source": "missing",
+            "mv_map": {},
         }
 
     # tushare ts_code 格式：600000.SH / 000001.SZ；我们的 codes 是 6 位
@@ -135,13 +138,16 @@ def filter_universe(
     mv_col = df["total_mv"].astype(float) * 1e4   # 万元 → 元
     pe_col = df[pe_field].astype(float) if pe_field in df.columns else df["pe"].astype(float)
 
-    # 过滤条件：市值区间 + 0 < pe ≤ pe_max
-    ok_mask = (
-        (mv_col >= mv_low) & (mv_col <= mv_high) &
-        (pe_col > 0) & (pe_col <= pe_max)
-    )
+    # 过滤条件：市值下限 (+可选上限) + 0 < pe ≤ pe_max
+    cond = (mv_col >= mv_low) & (pe_col > 0) & (pe_col <= pe_max)
+    if mv_high is not None:
+        cond = cond & (mv_col <= mv_high)
+    ok_mask = cond
     ok_codes = set(df.loc[ok_mask, "code"].tolist())
     present_codes = set(df["code"].tolist())
+
+    # 全市场 mv_map（用于 Phase 3 软分桶权重）
+    mv_map = dict(zip(df["code"].tolist(), mv_col.tolist()))
 
     kept = []
     excluded = []
@@ -162,6 +168,7 @@ def filter_universe(
         "missing": missing,
         "total_universe": len(df),
         "source": "tushare",
+        "mv_map": mv_map,
     }
 
 

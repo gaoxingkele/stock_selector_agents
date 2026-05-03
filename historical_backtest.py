@@ -282,19 +282,25 @@ def l1_filter_at_date(cache: TdxCache, codes: List[str],
     _bt_cfg = _load_cfg_bt()
 
     # ══════════════════════════════════════════════════════════════════
-    #  Step 0: 基本面硬过滤（point-in-time via tushare daily_basic）
+    #  Step 0: 基本面过滤（point-in-time via tushare daily_basic）
+    #    soft 模式: 仅 mv_low+PE 硬过滤；mv 上限改 Phase 3 分桶权重
+    #    hard 模式: mv 上下限+PE 均硬过滤（回测对比用）
     # ══════════════════════════════════════════════════════════════════
+    _mv_map_bt: Dict[str, float] = {}
     if _bt_cfg.step0_enabled:
         try:
             from fundamentals_cache import filter_universe as _step0_filter
             _step0_date = cutoff_date.replace("-", "")
+            _is_soft_bt = getattr(_bt_cfg, "mv_mode", "hard") == "soft"
+            _step0_high_bt = None if _is_soft_bt else _bt_cfg.mv_high
             _res = _step0_filter(
                 codes, _step0_date,
-                mv_low=_bt_cfg.mv_low, mv_high=_bt_cfg.mv_high,
+                mv_low=_bt_cfg.mv_low, mv_high=_step0_high_bt,
                 pe_max=_bt_cfg.pe_max, pe_field=_bt_cfg.pe_field,
             )
             _before = len(codes)
             codes = _res["kept"]
+            _mv_map_bt = _res.get("mv_map", {}) or {}
             # 静默（回测里循环多日），仅在发现降级时警告
             if _res["source"] == "missing":
                 pass  # tushare 无数据，不打印以免刷屏
@@ -745,6 +751,18 @@ def l1_filter_at_date(cache: TdxCache, codes: List[str],
                 c["score"] = round(c["score"] + 10, 1)
             c["market_regime"] = market_regime
             c["factor_set"] = factor_set
+
+        # 市值分桶权重 (mv_mode='soft' 时按 V3_60m 5y 命中率分桶加权)
+        if getattr(_bt_cfg, "mv_mode", "hard") == "soft" and _mv_map_bt:
+            for c in top_results:
+                mv = _mv_map_bt.get(c["code"], 0)
+                if mv > 0:
+                    for lo, hi, w in _bt_cfg.mv_bin_weights:
+                        if lo <= mv < hi:
+                            c["score"] = round(c["score"] * w, 1)
+                            c["mv_bin_weight"] = w
+                            c["total_mv"] = mv
+                            break
 
         top_results.sort(key=lambda x: x["score"], reverse=True)
         final_n = max(20, min(200, int(len(prefiltered) * (0.10 if is_bull else top_pct))))
