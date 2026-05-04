@@ -3698,7 +3698,8 @@ class DataEngine:
                     detector = PatternDetector(
                         std_df, df_weekly=weekly_df,
                         pivot_bars_left=5, pivot_bars_right=5,
-                        weekly_pivot_bars_left=2, weekly_pivot_bars_right=2
+                        weekly_pivot_bars_left=2, weekly_pivot_bars_right=2,
+                        weekly_only=True,  # 只看周线K评分（诊断证实日线形态在A股波动里噪声过大）
                     )
                     det_result = detector.detect_all()
 

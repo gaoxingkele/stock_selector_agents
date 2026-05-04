@@ -631,7 +631,8 @@ def l1_filter_at_date(cache: TdxCache, codes: List[str],
                 detector = PatternDetector(
                     std_df, df_weekly=weekly_df,
                     pivot_bars_left=5, pivot_bars_right=5,
-                    weekly_pivot_bars_left=2, weekly_pivot_bars_right=2
+                    weekly_pivot_bars_left=2, weekly_pivot_bars_right=2,
+                    weekly_only=True,  # 与 data_engine 对齐：只看周线 K 评分
                 )
                 det_result = detector.detect_all()
 

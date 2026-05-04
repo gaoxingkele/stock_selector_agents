@@ -957,13 +957,18 @@ class PatternDetector:
                  pivot_bars_left: int = 5,
                  pivot_bars_right: int = 5,
                  weekly_pivot_bars_left: int = 2,
-                 weekly_pivot_bars_right: int = 2):
+                 weekly_pivot_bars_right: int = 2,
+                 weekly_only: bool = False):
         self.df_daily = _standardize_df(df_daily.copy())
         self.df_weekly = _standardize_df(df_weekly.copy()) if df_weekly is not None else None
         self.pivot_bl = pivot_bars_left
         self.pivot_br = pivot_bars_right
         self.weekly_bl = weekly_pivot_bars_left
         self.weekly_br = weekly_pivot_bars_right
+        # weekly_only=True: 只看周线 K 形态评分，跳过日线检测
+        # 依据: 因子诊断 (factor_health_report) 显示 daily+weekly 混合 pattern_score
+        # 在 60 天样本内 RankICIR≈0.089 几近失效；周线 K 形态噪声更低
+        self.weekly_only = weekly_only
 
     def _detect_on_timeframe(self, df: pd.DataFrame, tf: str,
                               bl: int, br: int) -> Tuple[List[dict], List[str]]:
@@ -1064,19 +1069,20 @@ class PatternDetector:
         bull_score = 0
         bear_score = 0
 
-        # ── 日线检测 ──
-        bull_d, bear_d = self._detect_on_timeframe(
-            self.df_daily, "daily", self.pivot_bl, self.pivot_br)
-        all_patterns.extend(bull_d)
-        all_bearish_tags.extend([(t, "daily") for t in bear_d])
+        # ── 日线检测 ── (weekly_only=True 时跳过)
+        if not self.weekly_only:
+            bull_d, bear_d = self._detect_on_timeframe(
+                self.df_daily, "daily", self.pivot_bl, self.pivot_br)
+            all_patterns.extend(bull_d)
+            all_bearish_tags.extend([(t, "daily") for t in bear_d])
 
-        for p in bull_d:
-            ptn = p["pattern"]
-            if ptn in self.BULL_SCORES:
-                bull_score += self.BULL_SCORES[ptn]["daily"]
-        for tag in bear_d:
-            if tag in self.BEAR_SCORES:
-                bear_score += self.BEAR_SCORES[tag]["daily"]
+            for p in bull_d:
+                ptn = p["pattern"]
+                if ptn in self.BULL_SCORES:
+                    bull_score += self.BULL_SCORES[ptn]["daily"]
+            for tag in bear_d:
+                if tag in self.BEAR_SCORES:
+                    bear_score += self.BEAR_SCORES[tag]["daily"]
 
         # ── 周线检测 ──
         if self.df_weekly is not None and len(self.df_weekly) >= 20:
