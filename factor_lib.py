@@ -243,6 +243,70 @@ def compose_quant_score_v7B(f: Dict[str, float], quant_score_v6: float) -> float
     return float(0.4 * quant_score_v6 + 0.3 * kbar_s + 0.3 * vp_s)
 
 
+def compose_wvma_score_v8(wvma: float) -> float:
+    """v8: WVMA 越高越好（诊断 RankIC +0.063, ICIR +0.569，线性映射）。
+    实测分布主要落在 0~5，5+ 极少。
+    """
+    return float(np.clip(wvma * 20.0, 0.0, 100.0))
+
+
+def compose_reversal_score_v8(f: Dict[str, float], adx: float) -> float:
+    """v8 反向因子合成分（slope / klen / kup / kmid / adx 取负后正向）。
+    依据 docs/features/factor-health/factor_health_report_20260504.md (T+5):
+      qlib_slope RankICIR -0.752  → 取负
+      qlib_klen  RankICIR -0.520  → 取负
+      qlib_kup   RankICIR -0.482  → 取负
+      adx        RankICIR -0.403  → 取负
+      qlib_kmid  RankICIR -0.324  → 取负
+    每个分量用 sigmoid 归一化到 0~100，等权平均。
+    """
+    slope_n = _sigmoid(-f.get("slope", 0.0) * 5000) * 100.0   # 数量级 ~1e-3
+    klen_n  = _sigmoid(-f.get("klen", 0.0) * 50) * 100.0       # 数量级 ~0.04
+    kup_n   = _sigmoid(-f.get("kup", 0.0) * 100) * 100.0       # 数量级 ~0.006
+    kmid_n  = _sigmoid(-f.get("kmid", 0.0) * 50) * 100.0       # 数量级 ~0.03
+    adx_n   = float(np.clip(100.0 - adx, 0.0, 100.0))         # adx 0~100 直接取负
+    return float((slope_n + klen_n + kup_n + kmid_n + adx_n) / 5.0)
+
+
+def compose_quant_score_v8(f: Dict[str, float], quant_score_v6: float,
+                            adx: float = 22.0, mfi: float = 50.0) -> float:
+    """
+    v8 数据驱动综合分 — 基于 60 天因子诊断的 RankICIR 权重。
+
+    权重表（受 selection bias caveat 限制：该数据是 quant_score top 5% 池内）：
+      0.35 × WVMA            (RankICIR +0.569，最强单因子)
+      0.30 × 反向因子合成分   (slope/klen/kup/kmid/adx 取负)
+      0.15 × MFI 反向         (低 MFI 超卖加分)
+      0.10 × quant_score_v6   (大幅降权，原池内反向但全市场可能正向，留兜底)
+      0.10 × 中性 50          (兜底防抖)
+
+    与 v7B/v7C 区别:
+      - 不再用 compose_volume_price_score（它假设 wvma~1 最优，但诊断显示 wvma 越高越好）
+      - 不再用 KBAR 综合分（kbar 各分量大多负向）
+      - 不再 ADX 门控（ADX 本身在池内反向）
+      - quant_score_v6 权重从 0.35-0.40 降到 0.10
+    """
+    wvma_s = compose_wvma_score_v8(f.get("wvma", 0.0))
+    rev_s = compose_reversal_score_v8(f, adx)
+
+    # MFI 反向（< 30 超卖加分；> 70 超买扣分）
+    if mfi < 30:
+        mfi_s = 80.0 + (30 - mfi) * 0.5
+    elif mfi < 70:
+        mfi_s = 80.0 - (mfi - 30) * 1.0
+    else:
+        mfi_s = 40.0 - (mfi - 70) * 1.0
+
+    composed = (
+        0.35 * wvma_s
+        + 0.30 * rev_s
+        + 0.15 * mfi_s
+        + 0.10 * quant_score_v6
+        + 0.10 * 50.0
+    )
+    return float(np.clip(composed, 0.0, 100.0))
+
+
 def compose_quant_score_v7C(f: Dict[str, float], quant_score_v6: float,
                              adx: float = 22.0, mfi: float = 50.0) -> float:
     """

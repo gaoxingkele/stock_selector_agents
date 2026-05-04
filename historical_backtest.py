@@ -45,8 +45,8 @@ BT_DIR.mkdir(parents=True, exist_ok=True)
 BT_RESULTS_PATH = BT_DIR / "results.json"
 BT_REPORT_PATH  = BT_DIR / "report.md"
 
-# v7 因子回测：按 factor_set 分别保存
-FACTOR_SET_CHOICES = ("v6", "v7B", "v7C")
+# v7/v8 因子回测：按 factor_set 分别保存
+FACTOR_SET_CHOICES = ("v6", "v7B", "v7C", "v8")
 
 def results_path_for(factor_set: str, mv_mode: str = "") -> Path:
     """按 factor_set + 可选 mv_mode 返回 results 文件路径。
@@ -280,6 +280,7 @@ def l1_filter_at_date(cache: TdxCache, codes: List[str],
         calc_qlib_factors,
         compose_quant_score_v7B,
         compose_quant_score_v7C,
+        compose_quant_score_v8,
     )
     from talib_factors import calc_talib_factors
 
@@ -568,6 +569,7 @@ def l1_filter_at_date(cache: TdxCache, codes: List[str],
                 if raw is None or len(raw) < 65:
                     c["quant_score_v7B"] = c["quant_score"]
                     c["quant_score_v7C"] = c["quant_score"]
+                    c["quant_score_v8"]  = c["quant_score"]
                     continue
                 std_df = _standardize_df(raw.copy())
                 if not isinstance(std_df.index, pd.DatetimeIndex):
@@ -590,15 +592,20 @@ def l1_filter_at_date(cache: TdxCache, codes: List[str],
                 c["quant_score_v7C"] = round(
                     compose_quant_score_v7C(qf, c["quant_score"],
                                             adx=adx_val, mfi=mfi_val), 1)
+                c["quant_score_v8"] = round(
+                    compose_quant_score_v8(qf, c["quant_score"],
+                                           adx=adx_val, mfi=mfi_val), 1)
             except Exception:
                 c["quant_score_v7B"] = c["quant_score"]
                 c["quant_score_v7C"] = c["quant_score"]
+                c["quant_score_v8"]  = c["quant_score"]
 
         # 根据 factor_set 重排序 Top N
         q_key = {
             "v6": "quant_score",
             "v7B": "quant_score_v7B",
             "v7C": "quant_score_v7C",
+            "v8":  "quant_score_v8",
         }.get(factor_set, "quant_score")
         top_cands = sorted(top_cands, key=lambda x: x.get(q_key, 0), reverse=True)
         # 收窄回正常 Top N
@@ -751,6 +758,7 @@ def l1_filter_at_date(cache: TdxCache, codes: List[str],
             "v6": "quant_score",
             "v7B": "quant_score_v7B",
             "v7C": "quant_score_v7C",
+            "v8":  "quant_score_v8",
         }.get(factor_set, "quant_score")
         max_quant = max(c.get(q_key, 0) for c in top_results) or 1
         for c in top_results:
@@ -1314,7 +1322,7 @@ class HistoricalBacktest:
 
         # 保存候选股关键评分字段（用于阶段2相关性分析）
         detail_fields = [
-            "quant_score", "quant_score_v7B", "quant_score_v7C",
+            "quant_score", "quant_score_v7B", "quant_score_v7C", "quant_score_v8",
             "pattern_score", "trendline_score",
             "long_term_score", "long_term_status",
             "weekly_kdj_k", "weekly_kdj_d", "weekly_rsi",
