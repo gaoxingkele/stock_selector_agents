@@ -243,6 +243,42 @@ def compose_quant_score_v7B(f: Dict[str, float], quant_score_v6: float) -> float
     return float(0.4 * quant_score_v6 + 0.3 * kbar_s + 0.3 * vp_s)
 
 
+_ML_BUNDLE_CACHE = None
+
+def _load_ml_bundle(path: str = "output/quant_score_ml_t5.pkl"):
+    """加载 ML 融合分模型（全局 cache 避免重复读盘）"""
+    global _ML_BUNDLE_CACHE
+    if _ML_BUNDLE_CACHE is None:
+        import pickle
+        from pathlib import Path
+        p = Path(path)
+        if not p.is_absolute():
+            p = Path(__file__).parent / p
+        with open(p, "rb") as f:
+            _ML_BUNDLE_CACHE = pickle.load(f)
+    return _ML_BUNDLE_CACHE
+
+
+def compose_quant_score_v9_ml(features: Dict[str, float],
+                                model_path: str = "output/quant_score_ml_t5.pkl") -> float:
+    """v9 ML 融合分 — LightGBM 学 T+5 排序 (训练 RankICIR=+0.417 vs 单 wvma +0.229)。
+
+    features 应含 22 维原始因子 (训练时使用):
+      pattern_score, trendline_score, long_term_score,
+      weekly_kdj_k/d, weekly_rsi, monthly_kdj_k/d, monthly_rsi,
+      adx, mfi,
+      qlib_kmid, qlib_klen, qlib_kmid2, qlib_kup, qlib_klow,
+      qlib_ksft, qlib_corr, qlib_wvma, qlib_rsqr, qlib_slope, qlib_rank
+    缺失的字段填 0。返回 0~100 分数 (二分类正概率 × 100)。
+    """
+    bundle = _load_ml_bundle(model_path)
+    model = bundle["lgb"]
+    feat_names = bundle["feature_names"]
+    X = np.array([[float(features.get(n, 0.0)) for n in feat_names]], dtype=np.float32)
+    p = float(model.predict(X)[0])
+    return float(np.clip(p * 100.0, 0.0, 100.0))
+
+
 def compose_wvma_score_v8(wvma: float) -> float:
     """v8: WVMA 越高越好（诊断 RankIC +0.063, ICIR +0.569，线性映射）。
     实测分布主要落在 0~5，5+ 极少。

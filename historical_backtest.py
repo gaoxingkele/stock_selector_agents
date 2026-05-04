@@ -45,8 +45,8 @@ BT_DIR.mkdir(parents=True, exist_ok=True)
 BT_RESULTS_PATH = BT_DIR / "results.json"
 BT_REPORT_PATH  = BT_DIR / "report.md"
 
-# v7/v8 因子回测：按 factor_set 分别保存
-FACTOR_SET_CHOICES = ("v6", "v7B", "v7C", "v8")
+# v7/v8/v9 因子回测：按 factor_set 分别保存
+FACTOR_SET_CHOICES = ("v6", "v7B", "v7C", "v8", "v9_ml")
 
 def results_path_for(factor_set: str, mv_mode: str = "") -> Path:
     """按 factor_set + 可选 mv_mode 返回 results 文件路径。
@@ -753,12 +753,31 @@ def l1_filter_at_date(cache: TdxCache, codes: List[str],
 
     top_results = list(merged.values())
     if top_results:
+        # v9_ml: 在合并后再算（需要 pattern_score / kdj 等形态轮字段）
+        if factor_set == "v9_ml":
+            from factor_lib import compose_quant_score_v9_ml
+            for c in top_results:
+                feats = {}
+                qf = c.get("qlib_factors", {}) or {}
+                for k, v in qf.items():
+                    feats[f"qlib_{k}"] = v
+                for k in ("pattern_score", "trendline_score", "long_term_score",
+                          "weekly_kdj_k", "weekly_kdj_d", "weekly_rsi",
+                          "monthly_kdj_k", "monthly_kdj_d", "monthly_rsi",
+                          "adx", "mfi"):
+                    feats[k] = c.get(k, 0) or 0
+                try:
+                    c["quant_score_v9_ml"] = round(compose_quant_score_v9_ml(feats), 2)
+                except Exception:
+                    c["quant_score_v9_ml"] = c.get("quant_score", 0)
+
         # 根据 factor_set 选择 quant_score 源
         q_key = {
             "v6": "quant_score",
             "v7B": "quant_score_v7B",
             "v7C": "quant_score_v7C",
             "v8":  "quant_score_v8",
+            "v9_ml": "quant_score_v9_ml",
         }.get(factor_set, "quant_score")
         max_quant = max(c.get(q_key, 0) for c in top_results) or 1
         for c in top_results:
@@ -1323,6 +1342,7 @@ class HistoricalBacktest:
         # 保存候选股关键评分字段（用于阶段2相关性分析）
         detail_fields = [
             "quant_score", "quant_score_v7B", "quant_score_v7C", "quant_score_v8",
+            "quant_score_v9_ml",
             "pattern_score", "trendline_score",
             "long_term_score", "long_term_status",
             "weekly_kdj_k", "weekly_kdj_d", "weekly_rsi",
