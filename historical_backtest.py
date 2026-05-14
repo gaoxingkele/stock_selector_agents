@@ -46,7 +46,7 @@ BT_RESULTS_PATH = BT_DIR / "results.json"
 BT_REPORT_PATH  = BT_DIR / "report.md"
 
 # v7/v8/v9 因子回测：按 factor_set 分别保存
-FACTOR_SET_CHOICES = ("v6", "v7B", "v7C", "v8", "v9_ml")
+FACTOR_SET_CHOICES = ("v6", "v7B", "v7C", "v8", "v9_ml", "v10")
 
 def results_path_for(factor_set: str, mv_mode: str = "") -> Path:
     """按 factor_set + 可选 mv_mode 返回 results 文件路径。
@@ -278,9 +278,11 @@ def l1_filter_at_date(cache: TdxCache, codes: List[str],
     from long_term_scorer import calc_long_term_score
     from factor_lib import (
         calc_qlib_factors,
+        calc_l2_factors,
         compose_quant_score_v7B,
         compose_quant_score_v7C,
         compose_quant_score_v8,
+        compose_quant_score_v10,
     )
     from talib_factors import calc_talib_factors
 
@@ -595,10 +597,26 @@ def l1_filter_at_date(cache: TdxCache, codes: List[str],
                 c["quant_score_v8"] = round(
                     compose_quant_score_v8(qf, c["quant_score"],
                                            adx=adx_val, mfi=mfi_val), 1)
+                # v10: L2 Tail Risk 因子
+                close_arr = std_df["Close"].values.astype(float) \
+                    if "Close" in std_df.columns else std_df["close"].values.astype(float)
+                l2 = calc_l2_factors(close_arr)
+                c["tail_left_5pct_60d"] = (round(l2["tail_left_5pct_60d"], 6)
+                                            if l2["tail_left_5pct_60d"] is not None else None)
+                c["max_dd_60d"]         = (round(l2["max_dd_60d"], 6)
+                                            if l2["max_dd_60d"] is not None else None)
+                c["downside_vol_20d"]   = (round(l2["downside_vol_20d"], 6)
+                                            if l2["downside_vol_20d"] is not None else None)
+                c["quant_score_v10"] = round(
+                    compose_quant_score_v10(qf, c["quant_score"],
+                                            tail_left=l2["tail_left_5pct_60d"],
+                                            max_dd=l2["max_dd_60d"],
+                                            downside_vol=l2["downside_vol_20d"]), 1)
             except Exception:
                 c["quant_score_v7B"] = c["quant_score"]
                 c["quant_score_v7C"] = c["quant_score"]
                 c["quant_score_v8"]  = c["quant_score"]
+                c["quant_score_v10"] = c["quant_score"]
 
         # 根据 factor_set 重排序 Top N
         q_key = {
@@ -606,6 +624,7 @@ def l1_filter_at_date(cache: TdxCache, codes: List[str],
             "v7B": "quant_score_v7B",
             "v7C": "quant_score_v7C",
             "v8":  "quant_score_v8",
+            "v10": "quant_score_v10",
         }.get(factor_set, "quant_score")
         top_cands = sorted(top_cands, key=lambda x: x.get(q_key, 0), reverse=True)
         # 收窄回正常 Top N
@@ -778,6 +797,7 @@ def l1_filter_at_date(cache: TdxCache, codes: List[str],
             "v7C": "quant_score_v7C",
             "v8":  "quant_score_v8",
             "v9_ml": "quant_score_v9_ml",
+            "v10": "quant_score_v10",
         }.get(factor_set, "quant_score")
         max_quant = max(c.get(q_key, 0) for c in top_results) or 1
         for c in top_results:

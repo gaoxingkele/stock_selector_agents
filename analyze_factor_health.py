@@ -49,8 +49,10 @@ FACTOR_LEVEL: Dict[str, str] = {
     "monthly_kdj_k":        "L1",
     "monthly_kdj_d":        "L1",
     "monthly_rsi":          "L1",
-    # L2 Tail Risk & Fragility: 暴跌前兆、尾部风险 — 我们几乎没有
-    # (回测里没单列，连续大阴是预筛硬过滤而不是因子)
+    # L2 Tail Risk & Fragility: 暴跌前兆、尾部风险
+    "downside_vol_20d":     "L2",
+    "max_dd_60d":           "L2",
+    "tail_left_5pct_60d":   "L2",
     # L3 Price-Volume Dynamics: 量价协同、流动性
     "qlib_corr":            "L3",
     "qlib_wvma":            "L3",
@@ -63,10 +65,12 @@ FACTOR_LEVEL: Dict[str, str] = {
     "weekly_rsi":           "L4",
     "weekly_kdj_k":         "L4",
     "weekly_kdj_d":         "L4",
-    # L5 Multi-Scale Complexity: 跨尺度不规则性 — 弱覆盖
-    # (无明确单因子)
-    # L6 Stability & Regime-Gating: 稳定性 + regime 门控 — 没有
-    # (market_regime 是诊断字段，未参与排序)
+    # L5 Multi-Scale Complexity: 跨尺度不规则性
+    "vol_ratio_5_20d":      "L5",
+    "hurst_60d":            "L5",
+    # L6 Stability & Regime-Gating: 稳定性 + regime 门控
+    "vol_z_60d":            "L6",
+    "sign_entropy_20d":     "L6",
     # L7 Geometric & Fusion: 形态/K线/融合
     "pattern_score":        "L7",
     "trendline_score":      "L7",

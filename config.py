@@ -128,6 +128,22 @@ class Config:
     pe_field: str = "pe_ttm"     # 主口径：pe_ttm（滚动 12 月）
     step0_enabled: bool = True   # Step 0 总开关（回测/实盘可独立切）
 
+    # ─────────────────────────────────────────────────────────────
+    # L1 因子组（quant_score 排序源）— 生产端合法值: 'v6' | 'v8' | 'v10'
+    # v6  — 经典量化双轮（短线 T+3~T+5 基线，稳跑 12 个月）
+    # v8  — wvma 顶位 + 反向因子（中期 T+10~T+20 备选，60 天 sample bias 警告）
+    # v10 — L2 Tail Risk 主导（默认，146 天验证 T+5/T+20 双双胜过 v6）
+    # 注: v7B/v7C/v9_ml 仅 historical_backtest.py 支持（回测实验版本），
+    #     data_engine.py 生产端只接 v6/v8/v10，传入其他值会 fail-fast。
+    # 详见 docs/features/factor-health/v10_long_sample_report.md
+    # ─────────────────────────────────────────────────────────────
+    factor_set: str = "v10"      # 'v6' | 'v8' | 'v10'
+
+    # L2 Tail Risk 硬过滤（max_dd_60d < 阈值的崩盘股直接排除）
+    # 不影响排序，仅作为预筛硬过滤；threshold 设负数（如 -0.25 = 60 日跌过 25%）
+    l2_hard_filter_enabled: bool = True
+    l2_max_dd_threshold: float = -0.25  # 60 日最大回撤 < -25% 直接排除
+
     # 市值分桶权重（mv_mode='soft' 时在 L1 Phase 3 综合分上乘）
     # 反推依据：V3_60m 5y Top 20 命中率 / 基线 18.5%
     #   30-50 亿  20.4% → 1.10

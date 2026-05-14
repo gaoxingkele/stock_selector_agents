@@ -64,6 +64,23 @@ Step 7   最终报告
    综合排序 → Top 5%
 ```
 
+### v10 因子组（2026-05-08 设为默认）
+
+`compose_quant_score_v10`（factor_lib.py）— L2 Tail Risk 主导：
+- 0.45 × tail_left_5pct_60d_norm （RankICIR +0.691，全系统最强）
+- 0.25 × wvma_norm （L3, RankICIR +0.569，与 L2 ρ=0.27 互补）
+- 0.15 × downside_vol_neg_norm （L2 反向，RankICIR -0.567）
+- 0.10 × quant_score_v6 兜底
+- 0.05 × max_dd_norm
+
+146 天对照（v6 main 同日期集）：T+5 中位胜率 50.7% / 收益 +1.15%（vs v6 50.0%/+1.00%、v8 50.5%/+0.73%）；T+20 +4.28pp 胜率 vs v6（最佳）。
+
+切换：`config.factor_set` 可选 `v6/v8/v10`，默认 `v10`。
+
+### L2 硬过滤（同时启用）
+
+`config.l2_hard_filter_enabled = True` + `l2_max_dd_threshold = -0.25`：60 日最大回撤 < -25% 直接排除。不影响排序，仅作崩盘股预筛。
+
 ### 趋势线因子（trendline_scorer.py, 基于 trendln 库）
 - **强突破放量(tl>=35)**：2年回测 T+20 胜率 54.6% vs 基准 51.3%（+3.3pp），收益 +3.27% vs +2.21%
 - **弱突破/逼近(tl=20)**：边际正效果，T+5 +0.3%

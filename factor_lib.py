@@ -385,6 +385,94 @@ def compose_quant_score_v7C(f: Dict[str, float], quant_score_v6: float,
 
 
 # ══════════════════════════════════════════════════════════════════════
+#  L2 Tail Risk 因子（v10 起用，2026-05-07 因子健康度发现）
+#
+#  factor_health_report_20260507.md (T+5):
+#    tail_left_5pct_60d  RankICIR +0.691  ← 全系统最强
+#    max_dd_60d          RankICIR +0.494
+#    downside_vol_20d    RankICIR -0.567  → 反向取负
+# ══════════════════════════════════════════════════════════════════════
+
+def calc_l2_factors(close: np.ndarray) -> Dict[str, float]:
+    """
+    L2 Tail Risk 三因子（基于过去 60 日收盘价）。
+    输入 close 长度建议 ≥ 65。返回 None 时表示数据不足。
+    """
+    out = {"tail_left_5pct_60d": None, "max_dd_60d": None, "downside_vol_20d": None}
+    if close is None or len(close) < 30:
+        return out
+
+    # downside_vol_20d: 过去 20 日仅负收益的标准差（年化）
+    if len(close) >= 21:
+        r20 = np.diff(close[-21:]) / close[-21:-1]
+        r20 = r20[np.isfinite(r20)]
+        neg = r20[r20 < 0]
+        if len(neg) >= 3:
+            out["downside_vol_20d"] = float(np.std(neg) * np.sqrt(252))
+        elif len(r20) >= 10:
+            out["downside_vol_20d"] = 0.0
+
+    # max_dd_60d: 过去 60 日最大回撤（负数）
+    seq = close[-60:]
+    peak = np.maximum.accumulate(seq)
+    if peak[0] > EPS:
+        dd = (seq - peak) / peak
+        out["max_dd_60d"] = float(np.min(dd))
+
+    # tail_left_5pct_60d: 过去 60 日日收益 5% 分位数
+    if len(close) >= 61:
+        r60 = np.diff(close[-61:]) / close[-61:-1]
+        r60 = r60[np.isfinite(r60)]
+        if len(r60) >= 30:
+            out["tail_left_5pct_60d"] = float(np.percentile(r60, 5))
+    return out
+
+
+def _norm_l2(tail_left: float, max_dd: float, downside_vol: float):
+    """L2 三因子归一化到 0~100。
+    - tail_left 范围 [-0.20, 0]：-0.20 → 0 分（很惨）, 0 → 100 分（完美无大跌）
+    - max_dd 范围 [-0.50, 0]：-0.50 → 0, 0 → 100
+    - downside_vol 范围 [0, 2.0]：0 → 100, 2.0 → 0（反向）
+    """
+    if tail_left is None: tail_n = 50.0
+    else: tail_n = float(np.clip((tail_left + 0.20) * 500, 0.0, 100.0))
+
+    if max_dd is None: dd_n = 50.0
+    else: dd_n = float(np.clip((max_dd + 0.50) * 200, 0.0, 100.0))
+
+    if downside_vol is None: dv_n = 50.0
+    else: dv_n = float(np.clip(100.0 - downside_vol * 50.0, 0.0, 100.0))
+
+    return tail_n, dd_n, dv_n
+
+
+def compose_quant_score_v10(f: Dict[str, float], quant_score_v6: float,
+                             tail_left: float, max_dd: float,
+                             downside_vol: float) -> float:
+    """
+    v10 综合分 — L2 Tail Risk 主导，wvma 互补。
+
+    权重设计（基于 factor_health_report_20260507 RankICIR + 相关性矩阵）:
+      0.45 × tail_left_5pct_60d_norm  (主导, RankICIR +0.691)
+      0.25 × wvma_norm                (RankICIR +0.569, 与 L2 相关 0.27 互补)
+      0.15 × downside_vol_neg_norm    (反向, RankICIR -0.567)
+      0.10 × quant_score_v6           (兜底, 防小样本因子失效)
+      0.05 × max_dd_norm              (与 tail_left 相关 0.77 重复, 仅小权重补充)
+    """
+    tail_n, dd_n, dv_n = _norm_l2(tail_left, max_dd, downside_vol)
+    wvma_s = compose_wvma_score_v8(f.get("wvma", 0.0))
+
+    composed = (
+        0.45 * tail_n
+        + 0.25 * wvma_s
+        + 0.15 * dv_n
+        + 0.10 * quant_score_v6
+        + 0.05 * dd_n
+    )
+    return float(np.clip(composed, 0.0, 100.0))
+
+
+# ══════════════════════════════════════════════════════════════════════
 #  自测
 # ══════════════════════════════════════════════════════════════════════
 

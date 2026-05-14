@@ -3250,10 +3250,29 @@ class DataEngine:
         from trendline_scorer import calc_trendline_score
         from long_term_scorer import calc_long_term_score
         from scipy.stats import percentileofscore
+        from factor_lib import (
+            calc_qlib_factors, calc_l2_factors,
+            compose_quant_score_v7B, compose_quant_score_v7C,
+            compose_quant_score_v8, compose_quant_score_v10,
+        )
+        from talib_factors import calc_talib_factors
+        from config import load_config as _load_cfg_l1
+        _cfg_l1 = _load_cfg_l1()
+        _factor_set = getattr(_cfg_l1, "factor_set", "v10")
+        # 生产端仅支持 v6/v8/v10（v7B/v7C/v9_ml 是回测实验版本，未在 data_engine 接入）
+        _SUPPORTED_FACTOR_SETS = ("v6", "v8", "v10")
+        if _factor_set not in _SUPPORTED_FACTOR_SETS:
+            raise ValueError(
+                f"config.factor_set='{_factor_set}' 不被生产端支持。"
+                f"合法值: {_SUPPORTED_FACTOR_SETS}（v7B/v7C/v9_ml 仅 historical_backtest 支持）"
+            )
+        _l2_hard_enabled = getattr(_cfg_l1, "l2_hard_filter_enabled", True)
+        _l2_max_dd_th = getattr(_cfg_l1, "l2_max_dd_threshold", -0.25)
 
         if verbose:
             print("\n[数据] L1: 全市场量化扫描（v5 双轮并行）...")
-            print("  ① 仅使用TDX本地数据（PE/市值过滤在个股日线中检查）...")
+            print(f"  ① factor_set={_factor_set}  L2_hard_filter={_l2_hard_enabled} (max_dd<{_l2_max_dd_th})")
+            print("  ② 仅使用TDX本地数据（PE/市值过滤在个股日线中检查）...")
 
         # ══════════════════════════════════════════════════════════════════
         #  Step 1: 生成A股代码列表 + 加载缓存
@@ -3660,8 +3679,78 @@ class DataEngine:
 
             sorted_cands = sorted(candidates, key=lambda x: x["quant_score"], reverse=True)
             pct = 0.10 if is_bull_mode else top_pct
-            n = max(20, min(200, int(len(sorted_cands) * pct)))
-            return sorted_cands[:n]
+            # 放宽 1.5x，给 v10 重排序留余地（与 historical_backtest 对齐）
+            wide_n = max(20, min(300, int(len(sorted_cands) * pct * 1.5)))
+            top_cands = sorted_cands[:wide_n]
+
+            # ── v7/v8/v10 因子计算（对 Top N 候选）────────────────────────
+            # 所有 factor_set 都计算所有变体字段，方便后续分析与对比
+            for c in top_cands:
+                try:
+                    raw = c.get("_df_raw")
+                    if raw is None or len(raw) < 65:
+                        c["quant_score_v8"]  = c["quant_score"]
+                        c["quant_score_v10"] = c["quant_score"]
+                        continue
+                    std_df = _standardize_df(raw.copy())
+                    if not isinstance(std_df.index, pd.DatetimeIndex):
+                        if "date" in std_df.columns:
+                            std_df.index = pd.to_datetime(std_df["date"])
+                        elif "日期" in std_df.columns:
+                            std_df.index = pd.to_datetime(std_df["日期"])
+                        else:
+                            std_df.index = pd.to_datetime(std_df.index)
+
+                    qf = calc_qlib_factors(std_df)
+                    tf = calc_talib_factors(std_df)
+                    c["qlib_factors"] = {k: round(float(v), 4) for k, v in qf.items()}
+                    c["adx"] = float(tf["adx"]) if not np.isnan(tf["adx"]) else None
+                    c["mfi"] = float(tf["mfi"]) if not np.isnan(tf["mfi"]) else None
+                    adx_val = c["adx"] if c["adx"] is not None else 22.0
+                    mfi_val = c["mfi"] if c["mfi"] is not None else 50.0
+                    c["quant_score_v8"] = round(
+                        compose_quant_score_v8(qf, c["quant_score"],
+                                               adx=adx_val, mfi=mfi_val), 1)
+                    # v10: L2 Tail Risk 因子
+                    close_arr = (std_df["Close"].values.astype(float)
+                                 if "Close" in std_df.columns
+                                 else std_df["close"].values.astype(float))
+                    l2 = calc_l2_factors(close_arr)
+                    c["tail_left_5pct_60d"] = (round(l2["tail_left_5pct_60d"], 6)
+                                               if l2["tail_left_5pct_60d"] is not None else None)
+                    c["max_dd_60d"]         = (round(l2["max_dd_60d"], 6)
+                                               if l2["max_dd_60d"] is not None else None)
+                    c["downside_vol_20d"]   = (round(l2["downside_vol_20d"], 6)
+                                               if l2["downside_vol_20d"] is not None else None)
+                    c["quant_score_v10"] = round(
+                        compose_quant_score_v10(qf, c["quant_score"],
+                                                tail_left=l2["tail_left_5pct_60d"],
+                                                max_dd=l2["max_dd_60d"],
+                                                downside_vol=l2["downside_vol_20d"]), 1)
+                except Exception:
+                    c["quant_score_v8"]  = c["quant_score"]
+                    c["quant_score_v10"] = c["quant_score"]
+
+            # ── L2 硬过滤（崩盘股直接排除）────────────────────────────────
+            if _l2_hard_enabled:
+                before_n = len(top_cands)
+                top_cands = [c for c in top_cands
+                             if c.get("max_dd_60d") is None
+                             or c["max_dd_60d"] >= _l2_max_dd_th]
+                excluded_l2 = before_n - len(top_cands)
+                if verbose and excluded_l2 > 0:
+                    print(f"  [L2 hard filter] max_dd_60d < {_l2_max_dd_th:.2f} 排除 {excluded_l2} 只")
+
+            # ── 按 factor_set 重排序 ────────────────────────────────────
+            q_key = {
+                "v6":  "quant_score",
+                "v8":  "quant_score_v8",
+                "v10": "quant_score_v10",
+            }.get(_factor_set, "quant_score_v10")
+            top_cands = sorted(top_cands, key=lambda x: x.get(q_key, 0), reverse=True)
+            # 收窄回正常 Top N
+            final_n = max(20, min(200, int(len(sorted_cands) * pct)))
+            return top_cands[:final_n]
 
         # ══════════════════════════════════════════════════════════════════
         #  Phase 2B: 形态潜力轮（全量候选跑形态检测）
@@ -3858,16 +3947,22 @@ class DataEngine:
             if merged[code].get("pattern_exclude", False):
                 del merged[code]
 
-        # 综合评分：quant_score(归一化到0~100) + pattern_score(原始分)
+        # 综合评分：quant_score(按 factor_set 选源, 归一化到0~100) + pattern_score(原始分)
         top_results = list(merged.values())
         if top_results:
-            max_quant = max(c.get("quant_score", 0) for c in top_results) or 1
+            _q_key_phase3 = {
+                "v6":  "quant_score",
+                "v8":  "quant_score_v8",
+                "v10": "quant_score_v10",
+            }.get(_factor_set, "quant_score_v10")
+            max_quant = max(c.get(_q_key_phase3, 0) for c in top_results) or 1
             for c in top_results:
-                qs = c.get("quant_score", 0) / max_quant * 100  # 归一化到0~100
+                qs = c.get(_q_key_phase3, 0) / max_quant * 100  # 归一化到0~100
                 ps = c.get("pattern_score", 0)
                 # 综合分 = 量化分60% + 形态分40%（形态满分约70，归一化到100）
                 ps_norm = min(100, ps * 100 / 70) if ps > 0 else 0
                 c["score"] = round(qs * 0.6 + ps_norm * 0.4, 1)
+                c["factor_set"] = _factor_set
                 # 双轮共识额外加分（两轮都选中说明既有动量又有形态）
                 if c.get("source") == "dual":
                     c["score"] = round(c["score"] + 10, 1)
@@ -3974,8 +4069,16 @@ class DataEngine:
         data_insufficient = 0
         _l2_start = time.time()
 
-        # 归一化基准：L1 传入的分数最大值
-        max_quant = max((c.get("quant_score", 0) for c in candidates), default=1) or 1
+        # 归一化基准：L1 传入的分数最大值（按 factor_set 选择 quant_score 源）
+        from config import load_config as _load_cfg_l2
+        _cfg_l2_norm = _load_cfg_l2()
+        _factor_set_l2 = getattr(_cfg_l2_norm, "factor_set", "v10")
+        _q_key_l2 = {
+            "v6":  "quant_score",
+            "v8":  "quant_score_v8",
+            "v10": "quant_score_v10",
+        }.get(_factor_set_l2, "quant_score_v10")
+        max_quant = max((c.get(_q_key_l2, 0) for c in candidates), default=1) or 1
         max_pattern = max((c.get("pattern_score", 0) for c in candidates), default=1) or 1
 
         for idx, stock in enumerate(candidates):
@@ -4080,7 +4183,7 @@ class DataEngine:
             vol_score_val = min(vol_score_val, 100)
 
             # ═══════ 综合评分：继承 L1 + L2 独有价值 ═══════
-            quant_norm = stock.get("quant_score", 0) / max_quant * 100
+            quant_norm = stock.get(_q_key_l2, 0) / max_quant * 100
             pattern_norm = (stock.get("pattern_score", 0) / max_pattern * 100) if max_pattern > 0 else 0
 
             total = (quant_norm * 0.40
