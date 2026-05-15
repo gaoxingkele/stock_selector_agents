@@ -48,24 +48,26 @@ BT_REPORT_PATH  = BT_DIR / "report.md"
 # v7/v8/v9 因子回测：按 factor_set 分别保存
 FACTOR_SET_CHOICES = ("v6", "v7B", "v7C", "v8", "v9_ml", "v10")
 
-def results_path_for(factor_set: str, mv_mode: str = "") -> Path:
-    """按 factor_set + 可选 mv_mode 返回 results 文件路径。
+def results_path_for(factor_set: str, mv_mode: str = "", l2_hard: bool = False) -> Path:
+    """按 factor_set + 可选 mv_mode + 可选 l2_hard 返回 results 文件路径。
     mv_mode 留空: 沿用旧路径 (results.json / results_<set>.json)。
     mv_mode 显式 'soft'/'hard': results_<set>_mv_<mode>.json (用于 A/B 对照)。
     """
+    suffix = "_l2hard" if l2_hard else ""
     if mv_mode:
-        return BT_DIR / f"results_{factor_set}_mv_{mv_mode}.json"
+        return BT_DIR / f"results_{factor_set}_mv_{mv_mode}{suffix}.json"
     if factor_set == "v6":
-        return BT_RESULTS_PATH
-    return BT_DIR / f"results_{factor_set}.json"
+        return BT_RESULTS_PATH if not l2_hard else BT_DIR / f"results_v6{suffix}.json"
+    return BT_DIR / f"results_{factor_set}{suffix}.json"
 
-def checkpoint_path_for(factor_set: str, mv_mode: str = "") -> Path:
-    """按 factor_set + 可选 mv_mode 返回 checkpoint 文件路径"""
+def checkpoint_path_for(factor_set: str, mv_mode: str = "", l2_hard: bool = False) -> Path:
+    """按 factor_set + 可选 mv_mode + 可选 l2_hard 返回 checkpoint 文件路径"""
+    suffix = "_l2hard" if l2_hard else ""
     if mv_mode:
-        return BT_DIR / f"checkpoint_{factor_set}_mv_{mv_mode}.json"
+        return BT_DIR / f"checkpoint_{factor_set}_mv_{mv_mode}{suffix}.json"
     if factor_set == "v6":
-        return BT_DIR / "checkpoint.json"
-    return BT_DIR / f"checkpoint_{factor_set}.json"
+        return BT_DIR / f"checkpoint{suffix}.json"
+    return BT_DIR / f"checkpoint_{factor_set}{suffix}.json"
 
 
 # ═══════════════════════════════════════════════════════════════════════════
@@ -257,7 +259,9 @@ def _compute_rps(cache: TdxCache, codes: List[str],
 def l1_filter_at_date(cache: TdxCache, codes: List[str],
                       cutoff_date: str, top_pct: float = 0.05,
                       factor_set: str = "v6",
-                      mv_mode_override: str = "") -> List[Dict]:
+                      mv_mode_override: str = "",
+                      l2_hard_filter: bool = False,
+                      l2_max_dd_threshold: float = -0.25) -> List[Dict]:
     """
     L1 v6 双轮并行架构（与 data_engine.L1_quant_filter 对齐）。
 
@@ -617,6 +621,12 @@ def l1_filter_at_date(cache: TdxCache, codes: List[str],
                 c["quant_score_v7C"] = c["quant_score"]
                 c["quant_score_v8"]  = c["quant_score"]
                 c["quant_score_v10"] = c["quant_score"]
+
+        # L2 硬过滤（与 data_engine.L1_quant_filter 对齐）— 60 日最大回撤 < 阈值直接排除
+        if l2_hard_filter:
+            top_cands = [c for c in top_cands
+                         if c.get("max_dd_60d") is None
+                         or c["max_dd_60d"] >= l2_max_dd_threshold]
 
         # 根据 factor_set 重排序 Top N
         q_key = {
@@ -1273,15 +1283,18 @@ class HistoricalBacktest:
     """
 
     def __init__(self, months: int = 12, verbose: bool = True, sample: int = 0,
-                 factor_set: str = "v6", dates_from: str = "", mv_mode: str = ""):
+                 factor_set: str = "v6", dates_from: str = "", mv_mode: str = "",
+                 l2_hard_filter: bool = False, l2_max_dd_threshold: float = -0.25):
         self.months  = months
         self.verbose = verbose
         self.sample  = sample
         self.factor_set = factor_set
         self.dates_from = dates_from
         self.mv_mode = mv_mode  # ""=用 config 默认；"soft"/"hard"=覆盖 (用于 A/B)
-        self.results_path = results_path_for(factor_set, mv_mode)
-        self.checkpoint_path = checkpoint_path_for(factor_set, mv_mode)
+        self.l2_hard_filter = l2_hard_filter
+        self.l2_max_dd_threshold = l2_max_dd_threshold
+        self.results_path = results_path_for(factor_set, mv_mode, l2_hard_filter)
+        self.checkpoint_path = checkpoint_path_for(factor_set, mv_mode, l2_hard_filter)
         self._de     = None
         self._cache  = None
         self._codes  = []
@@ -1348,7 +1361,9 @@ class HistoricalBacktest:
         # L1
         l1 = l1_filter_at_date(self._cache, self._codes, cutoff_date,
                                factor_set=self.factor_set,
-                               mv_mode_override=self.mv_mode)
+                               mv_mode_override=self.mv_mode,
+                               l2_hard_filter=self.l2_hard_filter,
+                               l2_max_dd_threshold=self.l2_max_dd_threshold)
 
         # L2（P1改进：综合评分 + Top30 排名）
         l2 = l2_score_and_rank(self._cache, l1, cutoff_date)
@@ -1833,9 +1848,13 @@ if __name__ == "__main__":
     parser.add_argument("--mv-mode",     type=str, default="",
                         choices=["", "soft", "hard"],
                         help="覆盖 config.mv_mode（对照回测用，留空=用 config）")
+    parser.add_argument("--l2-hard-filter", action="store_true",
+                        help="启用 L2 硬过滤 (max_dd_60d<阈值剔除)；结果文件加 _l2hard 后缀")
+    parser.add_argument("--l2-max-dd",   type=float, default=-0.25,
+                        help="L2 硬过滤阈值（默认 -0.25 即 60 日跌过 25%% 排除）")
     args = parser.parse_args()
 
-    results_path = results_path_for(args.factor_set, args.mv_mode)
+    results_path = results_path_for(args.factor_set, args.mv_mode, args.l2_hard_filter)
 
     if args.report_only:
         if not results_path.exists():
@@ -1849,7 +1868,9 @@ if __name__ == "__main__":
                                 sample=args.sample,
                                 factor_set=args.factor_set,
                                 dates_from=args.dates_from,
-                                mv_mode=args.mv_mode)
+                                mv_mode=args.mv_mode,
+                                l2_hard_filter=args.l2_hard_filter,
+                                l2_max_dd_threshold=args.l2_max_dd)
         results = bt.run()
         print("\n" + "=" * 65)
         report = generate_report(results)
