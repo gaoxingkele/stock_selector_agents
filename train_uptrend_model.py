@@ -60,23 +60,28 @@ def main():
     scale_pw = (1 - pos_rate) / pos_rate
     print(f"scale_pos_weight = {scale_pw:.1f}")
 
+    # 注意：early_stopping=30 过严，单 tree 即 best_iter 是退化情况
+    # 改用 min_iterations=100 + early_stopping=100 + AUC eval（更平滑）
     model = lgb.LGBMClassifier(
-        n_estimators=300,
-        learning_rate=0.05,
-        num_leaves=63,
+        n_estimators=500,
+        learning_rate=0.02,           # 调低 lr 配合更多轮
+        num_leaves=31,                # 缩小叶子数提升泛化
         max_depth=-1,
-        min_child_samples=50,
+        min_child_samples=100,
         subsample=0.8,
         colsample_bytree=0.8,
         scale_pos_weight=scale_pw,
         random_state=42,
         objective='binary',
+        metric='auc',                 # 用 AUC 评估而非默认 binary_logloss
         verbose=-1,
     )
     model.fit(X_train, y_train,
-              eval_set=[(X_test, y_test)],
-              callbacks=[lgb.early_stopping(stopping_rounds=30, verbose=False),
+              eval_set=[(X_train, y_train), (X_test, y_test)],
+              eval_names=['train', 'test'],
+              callbacks=[lgb.early_stopping(stopping_rounds=100, first_metric_only=True, verbose=False),
                          lgb.log_evaluation(period=50)])
+    print(f"\nfinal n_trees: {model.booster_.num_trees()}, best_iter: {getattr(model, 'best_iteration_', '?')}")
 
     # 预测
     proba_test = model.predict_proba(X_test)[:, 1]
