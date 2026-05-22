@@ -3865,8 +3865,14 @@ class DataEngine:
                     if getattr(_cfg_xg, "uptrend_enabled", False):
                         try:
                             from uptrend_signal import UptrendPredictor
-                            ts_code_full = c['code'] + ('.SH' if c['code'].startswith(('6','9')) else
-                                                       '.BJ' if c['code'].startswith(('43','83','87','88','82','920')) else '.SZ')
+                            # 注意：BJ 检查必须先于 SH（920 startswith '9' 会被 SH 误捕）
+                            _code = c['code']
+                            if _code.startswith(('43','83','87','88','82','920')):
+                                ts_code_full = _code + '.BJ'
+                            elif _code.startswith(('6','9')):
+                                ts_code_full = _code + '.SH'
+                            else:
+                                ts_code_full = _code + '.SZ'
                             hr_fp = Path(__file__).parent / 'output' / 'uptrend_samples' / 'hourly' / f"{ts_code_full.replace('.', '_')}.parquet"
                             if hr_fp.exists():
                                 hr_df = pd.read_parquet(hr_fp)
