@@ -175,6 +175,13 @@ class Config:
     lbc_win_left: int = 15        # 因果窗口长度
     lbc_win_right: int = 0
 
+    # 1h MA5 上拐持续上涨形态模型 (uptrend, M2)
+    # 默认 enabled=False — 需要 1h K线数据，主链路当前用日线，仅作可选通道
+    uptrend_enabled: bool = False
+    uptrend_model_path: str = "output/uptrend_model_M2.pkl"
+    uptrend_threshold: float = 0.18   # 概率阈值（≈ 测试集 top 1% 起点）
+    uptrend_bonus: float = 0.0         # 软加分（默认 0，仅作 hit 标签；调高可参与排序）
+
     # 面板大小：每次讨论/辩论调用的LLM数量（默认3: minimax+doubao+glm）
     panel_size: int = 3
 

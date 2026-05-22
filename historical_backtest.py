@@ -721,14 +721,41 @@ def l1_filter_at_date(cache: TdxCache, codes: List[str],
                     except Exception:
                         pass
 
+                # Uptrend 1h MA5 上拐 (M2) — 与 data_engine 对齐，默认 enabled=False
+                c["uptrend_prob"] = None
+                c["uptrend_hit"] = False
+                if getattr(_bt_cfg, "uptrend_enabled", False):
+                    try:
+                        from pathlib import Path as _Path
+                        from uptrend_signal import UptrendPredictor
+                        ts_code_full = c['code'] + ('.SH' if c['code'].startswith(('6','9')) else
+                                                   '.BJ' if c['code'].startswith(('43','83','87','88','82','920')) else '.SZ')
+                        hr_fp = _Path(__file__).parent / 'output' / 'uptrend_samples' / 'hourly' / f"{ts_code_full.replace('.', '_')}.parquet"
+                        if hr_fp.exists():
+                            import pandas as _pd
+                            hr_df = _pd.read_parquet(hr_fp)
+                            # 回测必须切到 cutoff_date 之前避免未来数据泄漏
+                            hr_df = hr_df[hr_df['trade_time'] <= f"{cutoff_date[:4]}-{cutoff_date[4:6]}-{cutoff_date[6:8]} 23:59:59"]
+                            _up = UptrendPredictor.load_default(
+                                str(_Path(__file__).parent / _bt_cfg.uptrend_model_path))
+                            p = _up.predict_from_df(hr_df)
+                            if p is not None:
+                                c["uptrend_prob"] = round(float(p), 4)
+                                c["uptrend_hit"] = bool(p >= _bt_cfg.uptrend_threshold)
+                                if c["uptrend_hit"] and _bt_cfg.uptrend_bonus > 0:
+                                    c["pattern_score"] = float(c.get("pattern_score", 0)) + _bt_cfg.uptrend_bonus
+                    except Exception:
+                        pass
+
                 if det_result["bearish_exclude"]:
                     excluded += 1
                     continue
 
-                # 有看多形态 或 趋势线突破 或 XG 底部共振 → 进入结果
+                # 有看多形态 或 趋势线突破 或 XG 底部共振 或 Uptrend 命中 → 进入结果
                 if (det_result["bullish_score"] > 0
                     or c.get("trendline_score", 0) > 0
-                    or c.get("xg_hit", False)):
+                    or c.get("xg_hit", False)
+                    or c.get("uptrend_hit", False)):
                     results.append(c)
             except Exception:
                 pass
