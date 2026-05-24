@@ -3862,41 +3862,65 @@ class DataEngine:
                     # 依赖 output/uptrend_samples/hourly/<ts_code>.parquet 1h 缓存
                     c["uptrend_prob"] = None
                     c["uptrend_hit"] = False
-                    if getattr(_cfg_xg, "uptrend_enabled", False):
+                    # BJ 优先于 SH 判断（920 startswith '9' 否则会被误捕）
+                    _code = c['code']
+                    if _code.startswith(('43','83','87','88','82','920')):
+                        ts_code_full = _code + '.BJ'
+                    elif _code.startswith(('6','9')):
+                        ts_code_full = _code + '.SH'
+                    else:
+                        ts_code_full = _code + '.SZ'
+                    _hr_fp = Path(__file__).parent / 'output' / 'uptrend_samples' / 'hourly' / f"{ts_code_full.replace('.', '_')}.parquet"
+                    _hr_df = None
+                    if (getattr(_cfg_xg, "uptrend_enabled", False) or
+                        getattr(_cfg_xg, "breakout_enabled", False)) and _hr_fp.exists():
+                        try:
+                            _hr_df = pd.read_parquet(_hr_fp)
+                        except Exception as e:
+                            logger.debug(f"[1h cache] {c['code']} 读取失败: {e}")
+
+                    if getattr(_cfg_xg, "uptrend_enabled", False) and _hr_df is not None:
                         try:
                             from uptrend_signal import UptrendPredictor
-                            # 注意：BJ 检查必须先于 SH（920 startswith '9' 会被 SH 误捕）
-                            _code = c['code']
-                            if _code.startswith(('43','83','87','88','82','920')):
-                                ts_code_full = _code + '.BJ'
-                            elif _code.startswith(('6','9')):
-                                ts_code_full = _code + '.SH'
-                            else:
-                                ts_code_full = _code + '.SZ'
-                            hr_fp = Path(__file__).parent / 'output' / 'uptrend_samples' / 'hourly' / f"{ts_code_full.replace('.', '_')}.parquet"
-                            if hr_fp.exists():
-                                hr_df = pd.read_parquet(hr_fp)
-                                _up = UptrendPredictor.load_default(
-                                    str(Path(__file__).parent / _cfg_xg.uptrend_model_path))
-                                p = _up.predict_from_df(hr_df)
-                                if p is not None:
-                                    c["uptrend_prob"] = round(float(p), 4)
-                                    c["uptrend_hit"] = bool(p >= _cfg_xg.uptrend_threshold)
-                                    if c["uptrend_hit"] and _cfg_xg.uptrend_bonus > 0:
-                                        c["pattern_score"] = float(c.get("pattern_score", 0)) + _cfg_xg.uptrend_bonus
+                            _up = UptrendPredictor.load_default(
+                                str(Path(__file__).parent / _cfg_xg.uptrend_model_path))
+                            p = _up.predict_from_df(_hr_df)
+                            if p is not None:
+                                c["uptrend_prob"] = round(float(p), 4)
+                                c["uptrend_hit"] = bool(p >= _cfg_xg.uptrend_threshold)
+                                if c["uptrend_hit"] and _cfg_xg.uptrend_bonus > 0:
+                                    c["pattern_score"] = float(c.get("pattern_score", 0)) + _cfg_xg.uptrend_bonus
                         except Exception as e:
                             logger.debug(f"[Uptrend] {c['code']} 推理失败: {e}")
+
+                    # Breakout 1h 突破型持续上涨模型 (M2)
+                    c["breakout_prob"] = None
+                    c["breakout_hit"] = False
+                    if getattr(_cfg_xg, "breakout_enabled", False) and _hr_df is not None:
+                        try:
+                            from breakout_signal import BreakoutPredictor
+                            _bo = BreakoutPredictor.load_default(
+                                str(Path(__file__).parent / _cfg_xg.breakout_model_path))
+                            p = _bo.predict_from_df(_hr_df)
+                            if p is not None:
+                                c["breakout_prob"] = round(float(p), 4)
+                                c["breakout_hit"] = bool(p >= _cfg_xg.breakout_threshold)
+                                if c["breakout_hit"] and _cfg_xg.breakout_bonus > 0:
+                                    c["pattern_score"] = float(c.get("pattern_score", 0)) + _cfg_xg.breakout_bonus
+                        except Exception as e:
+                            logger.debug(f"[Breakout] {c['code']} 推理失败: {e}")
 
                     if det_result["bearish_exclude"]:
                         excluded += 1
                         continue
 
-                    # 有看多形态 或 趋势线突破 或 XG 底部共振 或 LBC 命中 或 Uptrend 命中 → 进入结果
+                    # 有看多形态 或 趋势线突破 或 XG 底部共振 或 LBC 命中 或 Uptrend 命中 或 Breakout 命中 → 进入结果
                     if (det_result["bullish_score"] > 0
                         or c.get("trendline_score", 0) > 0
                         or c.get("xg_hit", False)
                         or c.get("lbc_hit", False)
-                        or c.get("uptrend_hit", False)):
+                        or c.get("uptrend_hit", False)
+                        or c.get("breakout_hit", False)):
                         results.append(c)
 
                 except Exception as e:
