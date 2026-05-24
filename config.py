@@ -186,7 +186,7 @@ class Config:
     # 突破定义：close 突破近 20 bar 高点 + 量比 1.5x；默认 enabled=False
     breakout_enabled: bool = False
     breakout_model_path: str = "output/breakout_model_M2.pkl"
-    breakout_threshold: float = 0.31   # ≈ 测试集 top 5% 起点；top 1% 起点 ≈ 0.34
+    breakout_threshold: float = 0.25   # 实盘触发池小（40-80 只/日），按池内相对 Top 调；对应训练集 Top 5-10% precision 11%
     breakout_bonus: float = 0.0
 
     # 面板大小：每次讨论/辩论调用的LLM数量（默认3: minimax+doubao+glm）
