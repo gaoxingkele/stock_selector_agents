@@ -44,6 +44,17 @@ from reportlab.platypus import (
     Table, TableStyle,
 )
 
+
+def _format_1h_signal_tags(stk: Dict[str, Any]) -> str:
+    tags = []
+    up_prob = stk.get("uptrend_prob")
+    bo_prob = stk.get("breakout_prob")
+    if stk.get("uptrend_hit"):
+        tags.append(f"UT={float(up_prob):.2f}" if up_prob is not None else "UT")
+    if stk.get("breakout_hit"):
+        tags.append(f"BO={float(bo_prob):.2f}" if bo_prob is not None else "BO")
+    return " / ".join(tags)
+
 # ─────────────────────────────────────────────────────────────────────
 #  颜色系统
 # ─────────────────────────────────────────────────────────────────────
@@ -852,7 +863,7 @@ class ReportGenerator:
 
         W = self.PAGE_W - self.MARGIN_L - self.MARGIN_R
         col_w = [0.5*cm, 1.8*cm, 2.5*cm, 2.8*cm, 2.5*cm, 2.0*cm, 2.2*cm, 2.5*cm, 2.2*cm]
-        headers = ["#", "代码", "名称", "板块", "共识", "综合评分", "风险", "仓位建议", "持有周期"]
+        headers = ["#", "代码", "名称", "板块", "共识/1h", "综合评分", "风险", "仓位建议", "持有周期"]
 
         rows = [[Paragraph(h, S["th"]) for h in headers]]
         excluded_row_indices = []
@@ -882,6 +893,10 @@ class ReportGenerator:
                     rs = S["td_r"]
                 else:
                     rs = S["td_o"]
+
+            signal_tags = _format_1h_signal_tags(stk)
+            if signal_tags:
+                consensus = f"{consensus}<br/>{signal_tags}"
 
             rows.append([
                 Paragraph(str(rank_i), S["td"]),
@@ -1025,6 +1040,13 @@ class ReportGenerator:
         elems.append(banner_t)
         elems.append(Spacer(1, 0.15 * cm))
         elems.append(metric_t)
+        signal_tags = _format_1h_signal_tags(stk)
+        if signal_tags:
+            elems.append(Spacer(1, 0.12 * cm))
+            elems.append(Paragraph(
+                f"1h 模型信号：{signal_tags}（信号标签，默认不参与排序加分）",
+                S["body_s"],
+            ))
         elems.append(Spacer(1, 0.25 * cm))
 
         # ── K 线图 + 趋势图（双列布局）─────────────────────────
@@ -1630,6 +1652,9 @@ def generate_overview_image(
         # 位置
         chg20 = _extract_profile_field(code, r"近20日=([+\-]?[\d.]+%)")
         position = f"20日{chg20}" if chg20 else ""
+        signal_tags = _format_1h_signal_tags({**s, **fi})
+        if signal_tags:
+            position = f"{position}|{signal_tags}" if position else signal_tags
 
         stocks_main.append((code, name, int(borda), consensus, sector_info, reason_text, risk_text, position))
 

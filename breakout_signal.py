@@ -10,6 +10,7 @@ M3: 1h 突破型 持续上涨 — 实时推理模块
 仅当最后 bar 是 breakout bar 时才推理；否则返回 None。
 """
 import joblib
+import threading
 import numpy as np
 import pandas as pd
 from pathlib import Path
@@ -125,6 +126,9 @@ def _compute_features_at_last_bar(df_1h: pd.DataFrame) -> Optional[dict]:
 
 
 class BreakoutPredictor:
+    _cache = {}
+    _lock = threading.Lock()
+
     def __init__(self, model, feature_cols):
         self.model = model
         self.feature_cols = feature_cols
@@ -132,9 +136,13 @@ class BreakoutPredictor:
     @classmethod
     def load_default(cls, path: Optional[str] = None) -> "BreakoutPredictor":
         if path is None:
-            path = "output/breakout_model_M2.pkl"
-        bundle = joblib.load(path)
-        return cls(bundle['model'], bundle.get('feature_cols', FEATURE_COLS))
+            path = Path(__file__).parent / "output" / "breakout_model_M2.pkl"
+        key = str(Path(path).resolve())
+        with cls._lock:
+            if key not in cls._cache:
+                bundle = joblib.load(key)
+                cls._cache[key] = cls(bundle['model'], bundle.get('feature_cols', FEATURE_COLS))
+            return cls._cache[key]
 
     def predict_from_df(self, df_1h: pd.DataFrame) -> Optional[float]:
         feat = _compute_features_at_last_bar(df_1h)

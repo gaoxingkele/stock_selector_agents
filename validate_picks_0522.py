@@ -9,9 +9,9 @@
 T+N (N 个 1h bar) 真实收益：
   T+5 ≈ 1 个交易日 (5/25 Mon close)
   T+15 ≈ 3 个交易日 (5/27 Wed close)
-  T+25 ≈ 5 个交易日 (5/29 Fri close)
+  T+20 ≈ 4 个交易日 (5/28 Thu close)
 
-需先增量补 1h 数据到 5/29 15:00。
+当前校验窗口补 1h 数据到 5/28 15:00。
 """
 import os, sys, time, argparse
 for k in ['http_proxy','https_proxy','HTTP_PROXY','HTTPS_PROXY','all_proxy','ALL_PROXY']:
@@ -91,7 +91,7 @@ def compute_returns(ts_code: str, entry_time: str, entry_close: float):
 
 
 def main():
-    print(f"target end: {TARGET_END} (5 trading days after 5/22)")
+    print(f"target end: {TARGET_END} (4 trading days after 5/22; stop at T+20_4d)")
 
     # Load 5/22 picks (both pools)
     # NB: file written 5/25 但内部数据是 5/22 prediction
@@ -173,9 +173,9 @@ def main():
 
     # Top 10 winners / losers in breakout pool (用户最关心)
     bo_sorted = bo.copy().dropna(subset=['T+20_4d']).sort_values('T+20_4d', ascending=False)
-    print(f"\n=== Breakout Pool — T+25(5d) Top Winners ===")
+    print(f"\n=== Breakout Pool — T+20(4d) Top Winners ===")
     print(bo_sorted.head(10)[['ts_code', 'name', 'industry', 'close', 'prob', 'T+5_1d', 'T+15_3d', 'T+20_4d']].to_string(index=False))
-    print(f"\n=== Breakout Pool — T+25(5d) Top Losers ===")
+    print(f"\n=== Breakout Pool — T+20(4d) Top Losers ===")
     print(bo_sorted.tail(10)[['ts_code', 'name', 'industry', 'close', 'prob', 'T+5_1d', 'T+15_3d', 'T+20_4d']].to_string(index=False))
 
     # Save
@@ -187,10 +187,10 @@ def main():
         f"# 5/22 推荐校验报告 (T+N 真实收益)",
         f"",
         f"- 入场时间: 2026-05-22 15:00 (周五收盘)",
-        f"- 校验截止: {TARGET_END} 15:00 (周五，5 个交易日后)",
+        f"- 校验截止: {TARGET_END} 15:00 (周四，4 个交易日后)",
         f"- T+5_1d  = +1 交易日",
         f"- T+15_3d = +3 交易日",
-        f"- T+25_5d = +5 交易日",
+        f"- T+20_4d = +4 交易日",
         f"",
     ]
     for df, label in [(ut, "Pool A — Uptrend (150)"), (bo, "Pool B — Breakout (27)")]:
@@ -208,14 +208,14 @@ def main():
             r = bo[bo['ts_code']==code].iloc[0] if code in bo['ts_code'].values else None
             r2 = ut[ut['ts_code']==code].iloc[0] if code in ut['ts_code'].values else None
             name = r['name'] if r is not None else r2['name']
-            report_lines.append(f"- **{code} {name}**: bo_prob {r['prob']:.3f} / ut_prob {r2['prob']:.3f}  T+5 {r['T+5_1d']}% / T+25 {r['T+20_4d']}%")
+            report_lines.append(f"- **{code} {name}**: bo_prob {r['prob']:.3f} / ut_prob {r2['prob']:.3f}  T+5 {r['T+5_1d']}% / T+20 {r['T+20_4d']}%")
 
-    report_lines.append(f"\n## Breakout Top 5 Winners (T+25)\n")
+    report_lines.append(f"\n## Breakout Top 5 Winners (T+20)\n")
     for _, r in bo_sorted.head(5).iterrows():
-        report_lines.append(f"- {r['ts_code']} {r['name']} ({r['industry']}) prob {r['prob']:.3f} → T+5 {r['T+5_1d']}%, T+15 {r['T+15_3d']}%, T+25 {r['T+20_4d']}%")
-    report_lines.append(f"\n## Breakout Bottom 5 Losers (T+25)\n")
+        report_lines.append(f"- {r['ts_code']} {r['name']} ({r['industry']}) prob {r['prob']:.3f} → T+5 {r['T+5_1d']}%, T+15 {r['T+15_3d']}%, T+20 {r['T+20_4d']}%")
+    report_lines.append(f"\n## Breakout Bottom 5 Losers (T+20)\n")
     for _, r in bo_sorted.tail(5).iterrows():
-        report_lines.append(f"- {r['ts_code']} {r['name']} ({r['industry']}) prob {r['prob']:.3f} → T+5 {r['T+5_1d']}%, T+15 {r['T+15_3d']}%, T+25 {r['T+20_4d']}%")
+        report_lines.append(f"- {r['ts_code']} {r['name']} ({r['industry']}) prob {r['prob']:.3f} → T+5 {r['T+5_1d']}%, T+15 {r['T+15_3d']}%, T+20 {r['T+20_4d']}%")
 
     report_path = OUT_BO / "validation_0522_to_0529.md"
     report_path.write_text('\n'.join(report_lines), encoding='utf-8')

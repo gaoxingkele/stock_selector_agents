@@ -12,6 +12,7 @@ M4: 1h MA5 上拐持续上涨形态 — 实时推理模块
   # df_1h 需包含 trade_time, open, high, low, close, vol 列
 """
 import os
+import threading
 import joblib
 import numpy as np
 import pandas as pd
@@ -121,6 +122,9 @@ def _compute_features_at_last_bar(df_1h: pd.DataFrame) -> Optional[dict]:
 class UptrendPredictor:
     """LightGBM 1h MA5 上拐持续上涨 模型推理"""
 
+    _cache = {}
+    _lock = threading.Lock()
+
     def __init__(self, model, feature_cols):
         self.model = model
         self.feature_cols = feature_cols
@@ -128,9 +132,13 @@ class UptrendPredictor:
     @classmethod
     def load_default(cls, path: Optional[str] = None) -> "UptrendPredictor":
         if path is None:
-            path = "output/uptrend_model_M2.pkl"
-        bundle = joblib.load(path)
-        return cls(bundle['model'], bundle.get('feature_cols', FEATURE_COLS))
+            path = Path(__file__).parent / "output" / "uptrend_model_M2.pkl"
+        key = str(Path(path).resolve())
+        with cls._lock:
+            if key not in cls._cache:
+                bundle = joblib.load(key)
+                cls._cache[key] = cls(bundle['model'], bundle.get('feature_cols', FEATURE_COLS))
+            return cls._cache[key]
 
     def predict_from_df(self, df_1h: pd.DataFrame) -> Optional[float]:
         """
