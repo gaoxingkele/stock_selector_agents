@@ -175,20 +175,6 @@ class Config:
     lbc_win_left: int = 15        # 因果窗口长度
     lbc_win_right: int = 0
 
-    # 1h MA5 上拐持续上涨形态模型 (uptrend, M2)
-    # 默认 enabled=False — 需要 1h K线数据，主链路当前用日线，仅作可选通道
-    uptrend_enabled: bool = False
-    uptrend_model_path: str = "output/uptrend_model_M2.pkl"
-    uptrend_threshold: float = 0.75   # 概率阈值（≈ 测试集 top 5% 起点；top 1% 起点 ≈ 0.81）
-    uptrend_bonus: float = 0.0         # 软加分（默认 0，仅作 hit 标签；调高可参与排序）
-
-    # 1h 突破型持续上涨形态模型 (breakout, M2)
-    # 突破定义：close 突破近 20 bar 高点 + 量比 1.5x；默认 enabled=False
-    breakout_enabled: bool = False
-    breakout_model_path: str = "output/breakout_model_M2.pkl"
-    breakout_threshold: float = 0.25   # 实盘触发池小（40-80 只/日），按池内相对 Top 调；对应训练集 Top 5-10% precision 11%
-    breakout_bonus: float = 0.0
-
     # 面板大小：每次讨论/辩论调用的LLM数量（默认3: minimax+doubao+glm）
     panel_size: int = 3
 

@@ -202,7 +202,7 @@ def _enrich_risk_result_for_report(
             )
         if not stk.get("sector"):
             stk["sector"] = arb.get("sector", "") or industry_map.get(code, "")
-        for key in ("xg_hit", "uptrend_prob", "uptrend_hit", "breakout_prob", "breakout_hit"):
+        for key in ("xg_hit",):
             if key in arb:
                 stk[key] = arb.get(key)
 
@@ -214,18 +214,6 @@ def _enrich_risk_result_for_report(
     for p in arb_result.get("final_picks", []):
         if not p.get("sector"):
             p["sector"] = industry_map.get(p.get("code", ""), "")
-
-
-def _format_1h_signal_tags(item: Dict) -> str:
-    """Return compact 1h model signal tags for text/PDF report fields."""
-    tags = []
-    up_prob = item.get("uptrend_prob")
-    bo_prob = item.get("breakout_prob")
-    if item.get("uptrend_hit"):
-        tags.append(f"UT={float(up_prob):.2f}" if up_prob is not None else "UT")
-    if item.get("breakout_hit"):
-        tags.append(f"BO={float(bo_prob):.2f}" if bo_prob is not None else "BO")
-    return " / ".join(tags)
 
 
 def run_chief_strategist(
@@ -419,10 +407,6 @@ def fusion_to_arb_result(final_top: List[Dict]) -> Dict:
             "l1_source": pick.get("l1_source", "none"),
             "l1_forms": pick.get("l1_forms", []),
             "xg_hit": pick.get("xg_hit", False),
-            "uptrend_prob": pick.get("uptrend_prob"),
-            "uptrend_hit": pick.get("uptrend_hit", False),
-            "breakout_prob": pick.get("breakout_prob"),
-            "breakout_hit": pick.get("breakout_hit", False),
             "consensus_bonus": pick.get("consensus_bonus", 0),
         })
     return {
@@ -1200,10 +1184,6 @@ def cross_validate_with_l1(
             pick["l1_source"] = l1.get("source", "quant")
             pick["l1_forms"] = l1.get("pattern_list", []) or []
             pick["xg_hit"] = bool(l1.get("xg_hit", False))
-            pick["uptrend_prob"] = l1.get("uptrend_prob")
-            pick["uptrend_hit"] = bool(l1.get("uptrend_hit", False))
-            pick["breakout_prob"] = l1.get("breakout_prob")
-            pick["breakout_hit"] = bool(l1.get("breakout_hit", False))
             # 共识加分：通过 L1 +8，若双轮共识再 +7
             bonus = 8
             if pick["l1_source"] == "dual":
@@ -1219,10 +1199,6 @@ def cross_validate_with_l1(
             pick["l1_source"] = "none"
             pick["l1_forms"] = []
             pick["xg_hit"] = False
-            pick["uptrend_prob"] = None
-            pick["uptrend_hit"] = False
-            pick["breakout_prob"] = None
-            pick["breakout_hit"] = False
             pick["consensus_bonus"] = 0
             # 加警告
             warn = "未通过 L1 量化验证（纯 LLM 推荐，建议降权）"
@@ -1249,10 +1225,9 @@ def cross_validate_with_l1(
                 if not pick.get("pass_l1"):
                     continue
                 forms = ",".join(pick.get("l1_forms", [])[:3]) or "-"
-                one_h_tags = _format_1h_signal_tags(pick) or "-"
                 print(f"    #{pick['rank']} {pick['code']} {pick.get('name','?'):<10s} "
                       f"borda={pick['borda_score']:5.1f} (+{pick['consensus_bonus']}) "
-                      f"l1_src={pick['l1_source']:<7s} l1_forms={forms} 1h={one_h_tags}")
+                      f"l1_src={pick['l1_source']:<7s} l1_forms={forms}")
                 shown += 1
                 if shown >= 5:
                     break
@@ -1603,17 +1578,6 @@ def format_final_report(
                 l1_str = "✓"
         else:
             l1_str = "✗"
-        signal_ctx = {**stock, **fi}
-        signal_short = "/".join(
-            tag for tag, enabled in [
-                ("UT", bool(signal_ctx.get("uptrend_hit"))),
-                ("BO", bool(signal_ctx.get("breakout_hit"))),
-            ]
-            if enabled
-        )
-        if signal_short:
-            l1_str = f"{l1_str}/{signal_short}"
-
         if item["is_excluded"]:
             risk_str = "⚠风控"
             position = "—"
@@ -1661,14 +1625,6 @@ def format_final_report(
             lines.append(f"    L1量化: ✓通过 ({src_cn}，L1分={l1_score:.0f}，共识+{bonus}){forms_str}{xg_tag}")
         else:
             lines.append(f"    L1量化: ✗未通过（纯LLM推荐，建议降权）")
-
-        signal_ctx = {**item["stock_data"], **fi}
-        one_h_tags = _format_1h_signal_tags(signal_ctx)
-        if one_h_tags:
-            lines.append(
-                "    1h模型: "
-                f"{one_h_tags}（仅作信号标签；默认 bonus=0，不直接改变排序）"
-            )
 
         # 多日一致性
         status = item["stock_data"].get("status_label", "")
