@@ -145,6 +145,7 @@ def main():
 
     cfg = load_config()
     de = DataEngine(tushare_token=cfg.tushare_token, tdx_dir=cfg.tdx_dir)
+    import gap_fill_tushare; gap_fill_tushare.patch_engine(de)  # TDX 卡 4/22，用 tushare 补到最新
 
     # 股票池
     sl_path = BASE_DIR / "output" / "stock_list.json"
