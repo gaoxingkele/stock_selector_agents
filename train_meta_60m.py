@@ -34,19 +34,28 @@ def eval_top(y, p, pct):
     return float(y[np.argsort(-p)[:k]].mean())
 
 
-def train_lgb(X_tr, y_tr, X_va, y_va, feats):
-    pw = (y_tr == 0).sum() / max(y_tr.sum(), 1)
-    d_tr = lgb.Dataset(X_tr, label=y_tr, feature_name=feats)
-    d_va = lgb.Dataset(X_va, label=y_va, feature_name=feats, reference=d_tr)
-    params = {
-        "objective":"binary","metric":"average_precision",
-        "learning_rate":0.05,"num_leaves":7,"max_depth":4,
-        "min_child_samples":50,"feature_fraction":0.9,
-        "bagging_fraction":0.8,"bagging_freq":3,
-        "scale_pos_weight":pw,"verbose":-1,
-    }
+def train_lgb(X_tr, y_tr, X_va, y_va, feats, objective="binary", dt_tr=None, dt_va=None):
+    """objective='binary'(原) 或 'lambdarank'(按日分组优化 Top20/日排序，已 A/B 验证胜出
+    见 exp_lambdarank_ab.py / memory meta_lambdarank_wins)。lambdarank 需传 dt_tr/dt_va 日期分组。"""
+    common = {"learning_rate":0.05,"num_leaves":7,"max_depth":4,
+              "min_child_samples":50,"feature_fraction":0.9,
+              "bagging_fraction":0.8,"bagging_freq":3,"verbose":-1}
+    if objective == "lambdarank":
+        otr = np.argsort(dt_tr, kind="stable"); ova = np.argsort(dt_va, kind="stable")
+        gtr = np.unique(dt_tr[otr], return_counts=True)[1]
+        gva = np.unique(dt_va[ova], return_counts=True)[1]
+        d_tr = lgb.Dataset(X_tr[otr], label=y_tr[otr], group=gtr, feature_name=feats)
+        d_va = lgb.Dataset(X_va[ova], label=y_va[ova], group=gva, feature_name=feats, reference=d_tr)
+        params = {**common, "objective":"lambdarank","metric":"ndcg",
+                  "ndcg_eval_at":[20],"label_gain":[0,1]}
+    else:
+        pw = (y_tr == 0).sum() / max(y_tr.sum(), 1)
+        d_tr = lgb.Dataset(X_tr, label=y_tr, feature_name=feats)
+        d_va = lgb.Dataset(X_va, label=y_va, feature_name=feats, reference=d_tr)
+        params = {**common, "objective":"binary","metric":"average_precision",
+                  "scale_pos_weight":pw}
     return lgb.train(params, d_tr, num_boost_round=400,
-                      valid_sets=[d_tr, d_va], valid_names=["train","val"],
+                      valid_sets=[d_va], valid_names=["val"],
                       callbacks=[lgb.early_stopping(40, verbose=False)])
 
 
@@ -63,7 +72,7 @@ def evalset(model, X, y, name):
     }
 
 
-def train_one(npz_path, version, feature_subset_fn, out_pkl, out_md_lines):
+def train_one(npz_path, version, feature_subset_fn, out_pkl, out_md_lines, objective="binary"):
     print(f"\n=== {version} on {npz_path.name} ===")
     d = np.load(npz_path, allow_pickle=True)
     X = d["X"].astype(np.float32)
@@ -82,7 +91,9 @@ def train_one(npz_path, version, feature_subset_fn, out_pkl, out_md_lines):
     print(f"  train {len(itr)}(+{int(y[itr].sum())})  "
           f"val {len(iva)}(+{int(y[iva].sum())})  test {len(ite)}(+{int(y[ite].sum())})")
 
-    model = train_lgb(Xs[itr], y[itr], Xs[iva], y[iva], feats)
+    print(f"  objective={objective}")
+    model = train_lgb(Xs[itr], y[itr], Xs[iva], y[iva], feats,
+                      objective=objective, dt_tr=dates[itr], dt_va=dates[iva])
     rows = [evalset(model, Xs[ite], y[ite], "test"),
             evalset(model, Xs[iva], y[iva], "val"),
             evalset(model, Xs[itr], y[itr], "train")]
@@ -103,9 +114,9 @@ def train_one(npz_path, version, feature_subset_fn, out_pkl, out_md_lines):
         print(f"  {r['split']:<5}  PR={r['pr']:.4f}  P@1%={r['p_top1']:.3f}  lift={lift:.1f}x")
 
     if version == "V2_60m":
-        bundle = {"lgb": model, "feature_names": feats, "feature_idx_in_v2": idx}
+        bundle = {"lgb": model, "feature_names": feats, "feature_idx_in_v2": idx, "objective": objective}
     else:
-        bundle = {"lgb": model, "feature_names": feats, "feature_idx_in_v3": idx}
+        bundle = {"lgb": model, "feature_names": feats, "feature_idx_in_v3": idx, "objective": objective}
     with open(out_pkl, "wb") as f:
         pickle.dump(bundle, f)
     print(f"  → {out_pkl}")
@@ -146,7 +157,8 @@ def main():
     train_one(BASE/"output"/"meta_features_v2_60m.npz", "V2_60m",
               v2_features, BASE/"output"/"meta_model_v2_60m.pkl", md)
     train_one(BASE/"output"/"meta_features_v3_60m.npz", "V3_60m",
-              v3_features, BASE/"output"/"meta_model_v3_60m.pkl", md)
+              v3_features, BASE/"output"/"meta_model_v3_60m.pkl", md,
+              objective="lambdarank")   # P0: 口径对齐 Top20/日排序 (A/B 验证胜出)
     train_one(BASE/"output"/"meta_features_v3_60m.npz", "V3_60m_no_rs",
               v3_no_rs_features, BASE/"output"/"meta_model_v3_60m_no_rs.pkl", md)
 
