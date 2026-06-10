@@ -446,6 +446,33 @@ def _norm_l2(tail_left: float, max_dd: float, downside_vol: float):
     return tail_n, dd_n, dv_n
 
 
+# P1b 动态因子调权 (AlphaForge 思路, 全市场面板验证 OOS ΔIC +0.011)
+# qsv6 兜底权重固定 0.10；其余 4 分量的 0.90 按滚动 RankICIR 动态分配(v10_dynamic_weights.json)
+_FIXED_V10_W = {"tail_n": 0.45, "wvma_s": 0.25, "dv_n": 0.15, "qsv6": 0.10, "dd_n": 0.05}
+_v10_w_cache = None
+
+
+def get_v10_weights() -> Dict[str, float]:
+    """返回 v10 5 分量权重。config.v10_dynamic_weight 开启且权重文件存在则用动态，否则固定。缓存。"""
+    global _v10_w_cache
+    if _v10_w_cache is not None:
+        return _v10_w_cache
+    try:
+        from config import load_config
+        if getattr(load_config(), "v10_dynamic_weight", False):
+            import json
+            from pathlib import Path
+            fp = Path(__file__).parent / "output" / "v10_dynamic_weights.json"
+            if fp.exists():
+                d = json.loads(fp.read_text(encoding="utf-8")).get("weights", {})
+                _v10_w_cache = {**_FIXED_V10_W, **{k: float(v) for k, v in d.items()}}
+                return _v10_w_cache
+    except Exception:
+        pass
+    _v10_w_cache = dict(_FIXED_V10_W)
+    return _v10_w_cache
+
+
 def compose_quant_score_v10(f: Dict[str, float], quant_score_v6: float,
                              tail_left: float, max_dd: float,
                              downside_vol: float) -> float:
@@ -462,12 +489,13 @@ def compose_quant_score_v10(f: Dict[str, float], quant_score_v6: float,
     tail_n, dd_n, dv_n = _norm_l2(tail_left, max_dd, downside_vol)
     wvma_s = compose_wvma_score_v8(f.get("wvma", 0.0))
 
+    w = get_v10_weights()   # P1b: 固定 or 动态(滚动 RankICIR)，由 config.v10_dynamic_weight 决定
     composed = (
-        0.45 * tail_n
-        + 0.25 * wvma_s
-        + 0.15 * dv_n
-        + 0.10 * quant_score_v6
-        + 0.05 * dd_n
+        w["tail_n"] * tail_n
+        + w["wvma_s"] * wvma_s
+        + w["dv_n"] * dv_n
+        + w["qsv6"] * quant_score_v6
+        + w["dd_n"] * dd_n
     )
     return float(np.clip(composed, 0.0, 100.0))
 

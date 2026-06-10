@@ -182,6 +182,10 @@ class Config:
     # P3: FinCon 反思层，默认关；开启则把历史复盘信念注入 E1-E7 系统提示
     reflection_enabled: bool = False
 
+    # P1b: v10 因子动态调权(AlphaForge,全市场面板验证 OOS ΔIC+0.011)，默认关
+    # 开启则 v10 的 tail/wvma/dv/dd 按 v10_dynamic_weights.json 的滚动 RankICIR 权重(qsv6 固定0.10)
+    v10_dynamic_weight: bool = False
+
     # 面板大小：每次讨论/辩论调用的LLM数量（默认3: minimax+doubao+glm）
     panel_size: int = 3
 
