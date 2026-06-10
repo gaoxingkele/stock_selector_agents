@@ -175,6 +175,10 @@ class Config:
     lbc_win_left: int = 15        # 因果窗口长度
     lbc_win_right: int = 0
 
+    # P2a: LLM 新闻因子增强 (LLMFactor SKGP)，默认关；开启则给 E1-E7 画像追加个股新闻方向因子
+    news_factor_enabled: bool = False
+    news_factor_provider: str = "deepseek"
+
     # 面板大小：每次讨论/辩论调用的LLM数量（默认3: minimax+doubao+glm）
     panel_size: int = 3
 

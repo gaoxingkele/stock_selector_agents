@@ -101,6 +101,32 @@ def extract_factor(llm, provider, code, name, news):
     return obj
 
 
+def maybe_enrich_profiles(stock_profiles: dict, name_map: dict, verbose: bool = True):
+    """链路A 接入点：若 config.news_factor_enabled，给每个画像串追加一行 LLM 新闻因子。
+    自包含(自读 flag + 自建 LLMClient)，main.py 仅需 import+调用，flag 默认关不影响生产。
+    就地修改并返回 stock_profiles。"""
+    cfg = load_config()
+    if not getattr(cfg, "news_factor_enabled", False):
+        return stock_profiles
+    provider = getattr(cfg, "news_factor_provider", "deepseek")
+    llm = LLMClient(cfg)
+    n = 0
+    for code in list(stock_profiles.keys()):
+        try:
+            news = fetch_news(code, 6)
+            res = extract_factor(llm, provider, code, name_map.get(code, code), news)
+            ns = res.get("net_score", 0.0)
+            facs = "; ".join(f"{f.get('factor')}({f.get('direction')})"
+                             for f in res.get("factors", [])[:3])
+            stock_profiles[code] += f"\n【LLM新闻因子】net={ns:+.2f} {facs or res.get('summary','')}"
+            n += 1
+        except Exception:
+            pass
+    if verbose:
+        print(f"  [P2a] LLM 新闻因子已追加到 {n}/{len(stock_profiles)} 只画像 (provider={provider})")
+    return stock_profiles
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--codes", required=True, help="逗号分隔 6 位代码")

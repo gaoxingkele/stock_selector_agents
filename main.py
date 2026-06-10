@@ -2561,6 +2561,10 @@ def run_full_pipeline(
             profile = engine.build_stock_profile_slim(code, name, pkg)
             stock_profiles[code] = profile
 
+        # P2a: 可选 LLM 新闻因子增强（config.news_factor_enabled 开启；默认关不影响生产）
+        from llm_news_factor import maybe_enrich_profiles
+        maybe_enrich_profiles(stock_profiles, name_map)
+
         total_chars = sum(len(v) for v in stock_profiles.values())
         print(f"  完成 {len(stock_profiles)} 只股票画像")
         print(f"  画像总量: {total_chars} 字符 ≈ {total_chars//2} tokens（极简模式）")
@@ -2755,6 +2759,10 @@ def run_full_pipeline(
             name = name_map.get(code, pkg.get("realtime", {}).get("名称", code))
             profile = engine.build_stock_profile_slim(code, name, pkg)
             stock_profiles[code] = profile
+
+        # P2a: 可选 LLM 新闻因子增强（config.news_factor_enabled 开启；默认关不影响生产）
+        from llm_news_factor import maybe_enrich_profiles
+        maybe_enrich_profiles(stock_profiles, name_map)
 
         total_chars = sum(len(v) for v in stock_profiles.values())
         print(f"  完成 {len(stock_profiles)} 只股票画像")
