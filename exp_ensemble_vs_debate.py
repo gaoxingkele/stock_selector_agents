@@ -41,6 +41,12 @@ CANDIDATES = {
     "000858":"五粮液","002594":"比亚迪","601318":"中国平安","300059":"东方财富",
 }
 
+# 题材/小盘篮(模型更易分歧)，--basket theme 启用
+THEME_BASKET = {
+    "688256":"寒武纪","300383":"光环新网","002896":"中大力德","300624":"万兴科技",
+    "688041":"海光信息","301389":"隆扬电子","002664":"信质集团","300476":"胜宏科技",
+}
+
 
 def enrich(de, code):
     try:
@@ -113,8 +119,14 @@ def borda(rankings, codes):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--models", default="deepseek,glm,doubao,qwen")
+    ap.add_argument("--basket", choices=["blue","theme"], default="blue",
+                    help="blue=蓝筹(默认) / theme=题材小盘(模型更易分歧)")
     args = ap.parse_args()
     models = [m.strip() for m in args.models.split(",")]
+    if args.basket == "theme":
+        global CANDIDATES
+        CANDIDATES = THEME_BASKET
+    print(f"[P1a] 篮子={args.basket} ({len(CANDIDATES)} 只)")
 
     cfg = load_config()
     de = DataEngine(cfg); gap_fill_tushare.patch_engine(de, verbose=False)
@@ -156,14 +168,17 @@ def main():
         print("→ 辩论几乎未改变聚合排序：在此样本上辩论相对 ensemble 增量≈0（呼应 ICML2024）")
 
     OUT.mkdir(parents=True, exist_ok=True)
-    rec = {"entry_date": today, "candidates": CANDIDATES, "context": ctx,
+    rec = {"entry_date": today, "basket": args.basket, "candidates": CANDIDATES, "context": ctx,
            "ensemble_rank": ens_rank, "debate_rank": deb_rank,
            "ensemble_score": ens, "debate_score": deb,
            "spearman": float(rho), "top3_overlap": overlap, "models": models,
+           "n_valid_round1": len(r1), "n_valid_final": len(rf),
            "note": "前向裁决：以 entry_date 起 T+5 收益算两排序的 RankIC，对比谁更准"}
-    (OUT / f"ens_vs_debate_{today}.json").write_text(
-        json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(f"\n→ 已存 {OUT / f'ens_vs_debate_{today}.json'} (供前向 T+5 裁决)")
+    fp = OUT / f"ens_vs_debate_{args.basket}_{today}.json"
+    fp.write_text(json.dumps(rec, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(f"\n→ 已存 {fp} (供前向 T+5 裁决)")
+    if len(r1) < 2:
+        print(f"  ⚠️ 有效模型仅 {len(r1)} 个，辩论对照退化，结果无效，请检查 Provider")
 
 
 if __name__ == "__main__":
