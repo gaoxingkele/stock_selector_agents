@@ -1,8 +1,9 @@
 # Proposal: FactorGCL 残差超图隐藏因子 — GPU 全规模
 
-> 状态：可立项（**CPU 即可，GPU 非必需**）。完整版已 CPU 跑通：全市场 5174股 + 对比学习 + 3seed，540s，
-> Δ RankIC +0.0293(稳健 std±0.0084)。见 `exp_factorgcl_full_cpu.py` / memory `p2b_factorgcl_validated`。
-> 剩余工作(扩 27 因子 / 隐藏因子接入元学习器 A/B / 修 ICIR 不稳)全部 CPU 可行。
+> 状态：CPU 全流程已验证（GPU 非必需）。①扩 40 因子 ✅ ②接元学习器 A/B = **null（子集衰减）** ③ICIR 混合可修 ✅。
+> **关键转向**：FactorGCL 价值在【全市场选股层】，**不在 meta 重排层**（②证明混入 meta 只会变差 Δ+0.00pp）。
+> 故本 proposal 目标从"隐藏因子作 meta 特征"**改为"FactorGCL 作 L1 全市场候选生成/打分"**。
+> 证据：富特征版 RankIC +0.057/ICIR 混合可修；全市场 RankIC 翻倍；CPU 9-16min。见 `exp_factorgcl_*.py` / memory `p2b_factorgcl_validated`。
 
 ## 1. 现状是什么
 
@@ -15,9 +16,10 @@
 
 ## 2. 要达到什么效果
 
-- 训练完整 FactorGCL（全 ~5000 股、27+ 因子、温度残差对比学习、多 seed；**CPU 可行**，GPU 选用加速），
-  抽出**隐藏因子**作为 **Pipeline D 元学习器的新元特征**，提升 Top20/日命中与 RankICIR。
-  （注：当前 4 因子版 FactorGCL 的 RankICIR 反低于 MLP，需在扩因子+调对比学习中解决日间稳定性。）
+- 把 FactorGCL 做成 **L1 全市场候选生成/打分器**（用其全市场截面排序力，RankIC +0.057），
+  在选股阶段从全 ~5000 股里筛/排 → 进入后续 Pipeline D。**不再当 meta 特征**（②已证伪：meta 重排层混入 Δ+0.00pp）。
+  - 已解决：①扩 40 因子(qlib/talib+L2)两模型都受益；③ICIR 用 MLP×GCL 混合(w_mlp=0.3-0.5)修回，RankIC 还更高。
+  - 训练 CPU 可行(全市场+对比学习+3seed, 9-16min)，GPU 仅加速迭代。
 - 产出可复现的训练管线 + 隐藏因子推理接口（每日为候选股算隐藏因子分），可被 data_engine/元学习器消费。
 - 明确回答：关系建模的隐藏因子相对现有 15 维元特征是否真增量（A/B：加/不加隐藏因子的元学习器 OOS 对比）。
 
