@@ -1,6 +1,8 @@
 # Proposal: FactorGCL 残差超图隐藏因子 — GPU 全规模
 
-> 状态：待立项（等 GPU 环境）。CPU 机制已强验证，见 `exp_factorgcl_fullmkt.py` / memory `p2b_factorgcl_validated`。
+> 状态：可立项（**CPU 即可，GPU 非必需**）。完整版已 CPU 跑通：全市场 5174股 + 对比学习 + 3seed，540s，
+> Δ RankIC +0.0293(稳健 std±0.0084)。见 `exp_factorgcl_full_cpu.py` / memory `p2b_factorgcl_validated`。
+> 剩余工作(扩 27 因子 / 隐藏因子接入元学习器 A/B / 修 ICIR 不稳)全部 CPU 可行。
 
 ## 1. 现状是什么
 
@@ -13,8 +15,9 @@
 
 ## 2. 要达到什么效果
 
-- 在 **GPU** 上训练完整 FactorGCL（全 ~5000 股、27+ 因子、温度残差对比学习、多 seed），
+- 训练完整 FactorGCL（全 ~5000 股、27+ 因子、温度残差对比学习、多 seed；**CPU 可行**，GPU 选用加速），
   抽出**隐藏因子**作为 **Pipeline D 元学习器的新元特征**，提升 Top20/日命中与 RankICIR。
+  （注：当前 4 因子版 FactorGCL 的 RankICIR 反低于 MLP，需在扩因子+调对比学习中解决日间稳定性。）
 - 产出可复现的训练管线 + 隐藏因子推理接口（每日为候选股算隐藏因子分），可被 data_engine/元学习器消费。
 - 明确回答：关系建模的隐藏因子相对现有 15 维元特征是否真增量（A/B：加/不加隐藏因子的元学习器 OOS 对比）。
 
@@ -38,7 +41,7 @@ flowchart TD
 
 | 受影响点 | 说明 |
 |---|---|
-| **GPU 环境** | 硬前置。本机 torch 2.11 CPU-only；需装 CUDA 版 torch + torch_geometric（已装 2.8.0 CPU 版）|
+| ~~**GPU 环境**~~ | **更正：GPU 非必需**。已用 CPU 跑通完整版(全市场5174股+对比学习+3seed, 540s/9分钟, `exp_factorgcl_full_cpu.py`)。GPU 仅加速迭代(扫超参/多 seed/更多因子)，可选不可阻塞。torch_geometric 2.8.0(CPU)已装 |
 | `build_v10_factor_panel.py` | 扩展：从 4 因子→27+ 因子(qlib/talib/L2)，全市场 × 更长窗口 |
 | 关系数据 | 行业(stock_basic) + 概念(concept_members.parquet) + 相关性，需对齐 PIT 防泄漏 |
 | 防 look-ahead | 隐藏因子推理只能用截至信号日的数据；训练/推理时序切分严格 |
