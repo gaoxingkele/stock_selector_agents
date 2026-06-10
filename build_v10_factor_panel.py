@@ -29,7 +29,7 @@ import gap_fill_tushare
 BASE = Path(__file__).parent
 WIN_DAYS = 150          # 回看交易日数(信号日窗口)
 MIN_BARS = 80
-MAX_CODES = 2200        # 流动性 universe 上限(控时长)
+MAX_CODES = 5600        # 全市场 universe (CPU 也能跑, 大不了慢一点)
 OUT = BASE / "output" / "v10_factor_panel_fullmkt.parquet"
 
 
