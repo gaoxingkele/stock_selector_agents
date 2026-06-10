@@ -95,6 +95,17 @@ def inject_beliefs(prompt: str, max_n: int = 6) -> str:
     return head + "\n\n" + prompt
 
 
+def maybe_inject_beliefs(prompt: str, max_n: int = 6) -> str:
+    """链路A 接入点：若 config.reflection_enabled，把历史复盘信念注入提示；否则原样返回。
+    自包含、异常安全，供 stock_agents 包装 SYSTEM_PROMPT。"""
+    try:
+        if not getattr(load_config(), "reflection_enabled", False):
+            return prompt
+        return inject_beliefs(prompt, max_n)
+    except Exception:
+        return prompt
+
+
 def _demo(provider):
     """用 P1a 候选股的真实近端 T+5 收益做一次反思 demo。"""
     from data_engine import DataEngine

@@ -3611,10 +3611,11 @@ picks 数量：选出15-25支，按信心度从高到低排名。如候选池不
             detail={"message": f"开始分析，共{len(self.stock_profiles)}只候选股票"},
         )
 
+        from llm_reflection import maybe_inject_beliefs  # P3: 反思信念注入(gated,默认关)
         session = ConversationSession(
             client=self.llm,
             provider_name=self.provider_name,
-            system_prompt=self.SYSTEM_PROMPT,
+            system_prompt=maybe_inject_beliefs(self.SYSTEM_PROMPT),
         )
 
         experts: List[BaseAgent] = [

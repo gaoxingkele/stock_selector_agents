@@ -179,6 +179,9 @@ class Config:
     news_factor_enabled: bool = False
     news_factor_provider: str = "deepseek"
 
+    # P3: FinCon 反思层，默认关；开启则把历史复盘信念注入 E1-E7 系统提示
+    reflection_enabled: bool = False
+
     # 面板大小：每次讨论/辩论调用的LLM数量（默认3: minimax+doubao+glm）
     panel_size: int = 3
 
