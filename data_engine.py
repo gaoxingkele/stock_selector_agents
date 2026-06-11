@@ -3942,6 +3942,16 @@ class DataEngine:
                 c["source"] = "pattern"
                 merged[code] = c
 
+        # P2b: FactorGCL 第三路候选 (gated, 默认关; flag-off 零改动)
+        if _cfg is not None and getattr(_cfg, "factorgcl_l1_enabled", False):
+            try:
+                from factorgcl_l1 import inject_factorgcl_candidates
+                _n_fg = inject_factorgcl_candidates(merged, _cfg, as_of=None, verbose=verbose)
+                if verbose:
+                    print(f"  [Phase3] FactorGCL 第三路并入 +{_n_fg} 只")
+            except Exception as e:
+                logger.debug(f"[FactorGCL L1] 注入失败: {e}")
+
         # 排除被形态轮标记为看空的（即使量化轮选中了）
         for code in list(merged.keys()):
             if merged[code].get("pattern_exclude", False):
