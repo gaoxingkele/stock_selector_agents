@@ -33,7 +33,7 @@
   - 验证：load_config 默认值正确。
 - [x] **S4 data_engine L1 第三路**：L1 并行轮后，gated 加 FactorGCL Top N% 候选，并入合并去重（标 source=factorgcl）。
   - 验证：flag-off L1 结果与改前逐位一致(diff 为空)；flag-on 候选含 factorgcl 来源若干。
-- [ ] **S5 historical_backtest 对齐**：backtest 的 L1 同样 gated 加 FactorGCL 通道（用 ≤cutoff 数据推理）。
+- [x] **S5 historical_backtest 对齐**：backtest 的 L1 同样 gated 加 FactorGCL 通道（用 ≤cutoff 数据推理）。
   - 验证：backtest --factor-set v10 加 flag 跑通一小段，无未来泄漏(随机抽日核 as-of)。
 
 ### Phase 3 — 验证

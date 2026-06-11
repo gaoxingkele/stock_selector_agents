@@ -775,6 +775,14 @@ def l1_filter_at_date(cache: TdxCache, codes: List[str],
             c["source"] = "pattern"
             merged[code] = c
 
+    # P2b: FactorGCL 第三路候选 (gated; as_of=cutoff_date 严格防未来泄漏)
+    if getattr(_bt_cfg, "factorgcl_l1_enabled", False):
+        try:
+            from factorgcl_l1 import inject_factorgcl_candidates
+            inject_factorgcl_candidates(merged, _bt_cfg, as_of=str(cutoff_date).replace("-", ""))
+        except Exception:
+            pass
+
     # 排除被形态轮标记为看空的
     for code in list(merged.keys()):
         if merged[code].get("pattern_exclude", False):
