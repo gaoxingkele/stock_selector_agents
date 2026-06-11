@@ -29,7 +29,7 @@
   - 验证：保存/加载一致；`--refresh` 重训跑通。
 
 ### Phase 2 — 接入选股（gated，改生产）
-- [ ] **S3 config flag**：`factorgcl_l1_enabled=False` / `factorgcl_l1_toppct=0.05` / `factorgcl_l1_blend_wmlp=0.3`。
+- [x] **S3 config flag**：`factorgcl_l1_enabled=False` / `factorgcl_l1_toppct=0.05` / `factorgcl_l1_blend_wmlp=0.3`。
   - 验证：load_config 默认值正确。
 - [ ] **S4 data_engine L1 第三路**：L1 并行轮后，gated 加 FactorGCL Top N% 候选，并入合并去重（标 source=factorgcl）。
   - 验证：flag-off L1 结果与改前逐位一致(diff 为空)；flag-on 候选含 factorgcl 来源若干。

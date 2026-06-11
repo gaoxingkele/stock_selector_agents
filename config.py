@@ -186,6 +186,12 @@ class Config:
     # 开启则 v10 的 tail/wvma/dv/dd 按 v10_dynamic_weights.json 的滚动 RankICIR 权重(qsv6 固定0.10)
     v10_dynamic_weight: bool = False
 
+    # P2b: FactorGCL 作 L1 全市场选股器(第三路候选)，默认关
+    # 开启则每日全市场打分取 Top factorgcl_l1_toppct 并入 L1 候选(source=factorgcl)
+    factorgcl_l1_enabled: bool = False
+    factorgcl_l1_toppct: float = 0.05      # 全市场 Top 5% 作候选
+    factorgcl_l1_blend_wmlp: float = 0.3   # 最终分 = wmlp*MLP_z + (1-wmlp)*GCL_z
+
     # 面板大小：每次讨论/辩论调用的LLM数量（默认3: minimax+doubao+glm）
     panel_size: int = 3
 
