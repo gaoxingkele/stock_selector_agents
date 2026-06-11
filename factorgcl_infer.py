@@ -110,6 +110,13 @@ def train(panel_df, seeds=SEEDS, verbose=True):
             "feat_cols":FC,"sector":sec,"blend_wmlp":BLEND_WMLP}
 
 
+def save_bundle(bundle, path):
+    torch.save(bundle, path)
+
+def load_bundle(path):
+    return torch.load(path, weights_only=False)
+
+
 def _daily_z(vals, dates):
     out=np.zeros(len(vals))
     for d in np.unique(dates):

@@ -25,7 +25,7 @@
 ### Phase 1 — 离线建模与推理接口
 - [x] **S1 推理模块** `factorgcl_infer.py`：给定 as-of 日，构建全市场富特征(40) → 训练/加载 FactorGCL(3seed集成) → 输出每股分。
   - 验证：对最近交易日打分，落 `output/factorgcl_scores_<date>.parquet`；该日 Top20 的历史 ret5 RankIC 与 +0.057 同量级。
-- [ ] **S2 模型持久化 + 周度重训** `train_factorgcl.py`：训练并 `pickle` 模型 + 特征均值/方差(标准化参数)；推理复用，不每次重训。
+- [x] **S2 模型持久化 + 周度重训** `train_factorgcl.py`：训练并 `pickle` 模型 + 特征均值/方差(标准化参数)；推理复用，不每次重训。
   - 验证：保存/加载一致；`--refresh` 重训跑通。
 
 ### Phase 2 — 接入选股（gated，改生产）
