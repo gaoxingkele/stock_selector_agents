@@ -43,10 +43,15 @@
   - 验证：forward_eval 输出含 FactorGCL 段。
 
 ### Phase 4 — 收尾
-- [ ] **S8 文档 + memory**：proposal 状态更新；memory `p2b_factorgcl_validated` 补生产化结果；本 plan 全勾选。
+- [x] **S8 文档 + memory**：proposal 状态更新；memory `p2b_factorgcl_validated` 补生产化结果；本 plan 全勾选。
   - 验证：文档同步，无未提交。
 
 ---
+
+## ✅ 全部完成 (2026-06-11, ralph-loop S1-S8)
+- S1 推理 + S2 持久化/周度重训 + S3 config + S4-S5 data_engine/backtest 第三路 gated 接入 + S6 OOS-clean A/B(**+1.20% T+5 超额**) + S7 前向跟踪 + S8 文档
+- 全 gated 默认关(flag-off 零改动)；**启用** = `config.factorgcl_l1_enabled=True` + 周度重训刷分数表
+- 后续(更重)：full-pipeline 双跑回测(env FACTORGCL_L1=1)；多 seed 分数表；regime 漂移监控
 
 ## 完成判据（DoD）
 全部 `[x]`；flag-off 生产零变化；backtest A/B 有结论（正→保留启用建议；负→记录并默认关）；前向跟踪上线；全部提交推送。
