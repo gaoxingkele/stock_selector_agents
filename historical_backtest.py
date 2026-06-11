@@ -775,8 +775,8 @@ def l1_filter_at_date(cache: TdxCache, codes: List[str],
             c["source"] = "pattern"
             merged[code] = c
 
-    # P2b: FactorGCL 第三路候选 (gated; as_of=cutoff_date 严格防未来泄漏)
-    if getattr(_bt_cfg, "factorgcl_l1_enabled", False):
+    # P2b: FactorGCL 第三路候选 (gated; as_of=cutoff_date 严格防未来泄漏; env FACTORGCL_L1=1 可临时开启供 A/B)
+    if getattr(_bt_cfg, "factorgcl_l1_enabled", False) or os.environ.get("FACTORGCL_L1") == "1":
         try:
             from factorgcl_l1 import inject_factorgcl_candidates
             inject_factorgcl_candidates(merged, _bt_cfg, as_of=str(cutoff_date).replace("-", ""))

@@ -10,11 +10,13 @@ data_engine.L1_quant_filter / historical_backtest 在 gated(config.factorgcl_l1_
 打分映射: FactorGCL 池内 rank → quant_score_v10 区间 [50,100], 使其经 Phase3 综合分
 竞争(top 最强→100, top池底→50), 不直接碾压双轮。flag 默认关, 文件缺失/异常静默跳过。
 """
+import os
 from pathlib import Path
 import pandas as pd
 
 _BASE = Path(__file__).parent
-_SCORES_FP = _BASE / "output" / "factorgcl_scores_all.parquet"
+# 分数表路径可经 env 覆盖(A/B 用 OOS-clean 分数避免 look-ahead)
+_SCORES_FP = Path(os.environ.get("FACTORGCL_SCORES_FP", _BASE / "output" / "factorgcl_scores_all.parquet"))
 _cache = None
 
 
