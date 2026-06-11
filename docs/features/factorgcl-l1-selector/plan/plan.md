@@ -39,7 +39,7 @@
 ### Phase 3 — 验证
 - [x] **S6 backtest A/B**：同区间 有/无 FactorGCL L1 通道，比最终选股 Top-N 的 T+5 命中/收益。
   - 验证：产出 `output/factorgcl_l1_ab.md`；给出 Δ。
-- [ ] **S7 前向跟踪**：`forward_eval.py` 扩展跟踪 FactorGCL L1 picks（存每日 picks + entry）；周度任务覆盖。
+- [x] **S7 前向跟踪**：`forward_eval.py` 扩展跟踪 FactorGCL L1 picks（存每日 picks + entry）；周度任务覆盖。
   - 验证：forward_eval 输出含 FactorGCL 段。
 
 ### Phase 4 — 收尾

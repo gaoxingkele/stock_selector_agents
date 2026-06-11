@@ -96,14 +96,39 @@ def eval_news_factor(fp, lines):
         lines.append(f"- T+{n}: net_score RankIC {ic:+.3f} (n={len(codes)})")
 
 
+def eval_factorgcl(fp, lines):
+    """FactorGCL L1 每日打分 → Top5% picks 的前向 T+5/T+10 收益 + score vs ret RankIC。"""
+    from scipy.stats import spearmanr
+    df = pd.read_parquet(fp); df["code"]=df["code"].astype(str).str.zfill(6); df["date"]=df["date"].astype(str)
+    entry = df["date"].iloc[0]
+    n_top = max(1, int(len(df)*0.05))
+    top = df.nlargest(n_top, "factorgcl_score")
+    lines.append(f"\n## P2b FactorGCL L1 picks  (入场 {entry}, Top5%={n_top}只, 文件 {Path(fp).name})")
+    for n in HOR:
+        rets = {r.code: fwd_return(r.code, entry, n) for r in top.itertuples()}
+        ok = [(c,v) for c,v in rets.items() if v is not None]
+        if len(ok) < 5:
+            lines.append(f"- T+{n}: 交易日不足({len(ok)}/{n_top})，N/A"); continue
+        rv = [v for _,v in ok]
+        win = sum(1 for v in rv if v>0)/len(rv)*100
+        # RankIC: score vs 实现收益
+        sc = [float(top[top.code==c].factorgcl_score.iloc[0]) for c,_ in ok]
+        ic,_ = spearmanr(sc, rv)
+        lines.append(f"- T+{n}: Top5% 实现收益均值 {np.mean(rv):+.2f}% | 胜率 {win:.1f}% | score-RankIC {ic:+.3f} (n={len(ok)})")
+
+
 def main():
     lines = [f"# 前向裁决报告  (运行于 {pd.Timestamp.now():%Y-%m-%d})", ""]
     p1a = sorted(glob.glob(str(BASE/"output"/"ensemble_vs_debate"/"ens_vs_debate_*.json")))
     p2a = sorted(glob.glob(str(BASE/"output"/"llm_news_factors"/"*.json")))
-    if not p1a and not p2a:
+    # FactorGCL 每日 picks (排除 _all/_oos 汇总表)
+    pgcl = sorted(f for f in glob.glob(str(BASE/"output"/"factorgcl_scores_*.parquet"))
+                  if not f.endswith(("_all.parquet","_oos.parquet")))
+    if not p1a and not p2a and not pgcl:
         lines.append("无存档预测产物。")
     for fp in p1a: eval_ens_vs_debate(fp, lines)
     for fp in p2a: eval_news_factor(fp, lines)
+    for fp in pgcl: eval_factorgcl(fp, lines)
     out = "\n".join(lines)
     print(out)
     (BASE/"output"/"forward_eval_report.md").write_text(out, encoding="utf-8")
