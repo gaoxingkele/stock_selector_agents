@@ -33,7 +33,18 @@ def liquid_universe(cap):
     gap = pd.read_parquet(BASE/"output"/"tushare_gap_daily.parquet")
     recent = gap[gap.date >= gap.date.max()-pd.Timedelta(days=30)]
     amt = recent.groupby("code")["amount"].mean().sort_values(ascending=False)
-    return [c for c in amt.index if not str(c).startswith(("8","4","92"))][:cap]
+    codes = [c for c in amt.index if not str(c).startswith(("8","4","92"))]
+    # 排除退市/ST/非在市(否则训练学到崩盘股死猫跳→推荐陷阱)
+    try:
+        import tushare as ts
+        ts.set_token(load_config().tushare_token)
+        b = ts.pro_api().stock_basic(list_status="L", fields="ts_code,name")
+        tradable = {r.ts_code.split('.')[0] for r in b.itertuples()
+                    if not any(t in str(r.name) for t in ("ST", "退", "*"))}
+        codes = [c for c in codes if c in tradable]
+    except Exception:
+        pass
+    return codes[:cap]
 
 
 def main():
