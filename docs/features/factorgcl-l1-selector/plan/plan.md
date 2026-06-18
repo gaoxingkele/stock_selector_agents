@@ -51,7 +51,15 @@
 ## ✅ 全部完成 (2026-06-11, ralph-loop S1-S8)
 - S1 推理 + S2 持久化/周度重训 + S3 config + S4-S5 data_engine/backtest 第三路 gated 接入 + S6 OOS-clean A/B(**+1.20% T+5 超额**) + S7 前向跟踪 + S8 文档
 - 全 gated 默认关(flag-off 零改动)；**启用** = `config.factorgcl_l1_enabled=True` + 周度重训刷分数表
-- 后续(更重)：full-pipeline 双跑回测(env FACTORGCL_L1=1)；多 seed 分数表；regime 漂移监控
+- 后续(更重)：~~full-pipeline 双跑回测~~ ✅ / 多 seed 分数表；regime 漂移监控
+
+## full-pipeline 集成回测 (2026-06-18, `exp_factorgcl_l1_fullpipe_ab.py`)
+跑完整管线(L1双轮+第三路合并+L2缠论确认+排序) baseline vs FACTORGCL_L1=1, 比**最终 L2 picks**,
+44 日 OOS-clean(gap-fill TDX→20260611 使 T+5 成熟): **Δret 全 horizon 正** T+3 +0.47%/T+5 +0.14%/
+T+10 +0.48%/T+20 +1.88%, 胜率持平(±1pp)。较 S6 候选层 +0.97% 大幅稀释(仅~1.23只/日入终选)。
+→ 第三路端到端净正(收益维度), T+5 增量温和; 支持保留可启用, 非强驱动。报告 `output/factorgcl_l1_fullpipe_ab.md`。
+- **修 2 真 bug**: ①第三路新增候选缺 close→L2 KeyError(flag启用必现), 加 price_lookup 补;
+  ②historical_backtest 读裸 TDX(止于20260422)隐患——回测前需 gap_fill 才用近端数据。
 
 ## 完成判据（DoD）
 全部 `[x]`；flag-off 生产零变化；backtest A/B 有结论（正→保留启用建议；负→记录并默认关）；前向跟踪上线；全部提交推送。

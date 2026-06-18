@@ -33,8 +33,14 @@ def _load():
 
 
 def inject_factorgcl_candidates(merged: dict, cfg, as_of: str = None,
-                                 universe_codes=None, verbose: bool = False) -> int:
-    """把当日 FactorGCL Top N% 并入 merged(就地)。返回新增候选数。flag 由调用方判定。"""
+                                 universe_codes=None, verbose: bool = False,
+                                 price_lookup=None) -> int:
+    """把当日 FactorGCL Top N% 并入 merged(就地)。返回新增候选数。flag 由调用方判定。
+
+    price_lookup(code)->float|None: 取该股 as_of 日收盘价。第三路【新增】候选(未在双轮)
+    本身无价格上下文, 下游 L1 rec_prices / L2 评分需 item["close"]; 故新增候选须能解析
+    close 否则跳过(不入选)——保证 flag-on 不因缺字段崩溃。已在 merged 的候选不受影响。
+    """
     df = _load()
     if df.empty:
         if verbose: print("  [FactorGCL L1] 分数表缺失, 跳过")
@@ -56,7 +62,18 @@ def inject_factorgcl_candidates(merged: dict, cfg, as_of: str = None,
             merged[code]["factorgcl_score"] = float(r["factorgcl_score"])
             merged[code]["factorgcl_hit"] = True
         else:
-            merged[code] = {"code": code, "source": "factorgcl",
+            close_val = None
+            if price_lookup is not None:
+                try:
+                    cv = price_lookup(code)
+                    if cv is not None and float(cv) > 0:
+                        close_val = float(cv)
+                except Exception:
+                    close_val = None
+            if close_val is None:
+                continue   # 无法解析价格 → 不入选(下游需 close, 缺则跳过)
+            merged[code] = {"code": code, "name": code, "source": "factorgcl",
+                            "close": close_val,
                             "factorgcl_score": float(r["factorgcl_score"]), "factorgcl_hit": True,
                             "quant_score": qs, "quant_score_v8": qs, "quant_score_v10": qs,
                             "pattern_score": 0, "pattern_exclude": False,

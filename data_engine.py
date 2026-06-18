@@ -3946,7 +3946,16 @@ class DataEngine:
         if _cfg is not None and getattr(_cfg, "factorgcl_l1_enabled", False):
             try:
                 from factorgcl_l1 import inject_factorgcl_candidates
-                _n_fg = inject_factorgcl_candidates(merged, _cfg, as_of=None, verbose=verbose)
+
+                def _fg_px(code):
+                    try:
+                        d = self._tdx.daily(symbol=code)
+                        return float(d["close"].iloc[-1]) if d is not None and len(d) else None
+                    except Exception:
+                        return None
+
+                _n_fg = inject_factorgcl_candidates(merged, _cfg, as_of=None,
+                                                    verbose=verbose, price_lookup=_fg_px)
                 if verbose:
                     print(f"  [Phase3] FactorGCL 第三路并入 +{_n_fg} 只")
             except Exception as e:

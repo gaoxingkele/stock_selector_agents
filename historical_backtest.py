@@ -779,7 +779,17 @@ def l1_filter_at_date(cache: TdxCache, codes: List[str],
     if getattr(_bt_cfg, "factorgcl_l1_enabled", False) or os.environ.get("FACTORGCL_L1") == "1":
         try:
             from factorgcl_l1 import inject_factorgcl_candidates
-            inject_factorgcl_candidates(merged, _bt_cfg, as_of=str(cutoff_date).replace("-", ""))
+
+            def _fg_px(code):
+                b = cache.get_bars(code, cutoff_date, days=3)
+                if b is None or len(b) == 0:
+                    return None
+                cc = "close" if "close" in b.columns else ("收盘" if "收盘" in b.columns else None)
+                return float(b[cc].iloc[-1]) if cc else None
+
+            inject_factorgcl_candidates(merged, _bt_cfg,
+                                        as_of=str(cutoff_date).replace("-", ""),
+                                        price_lookup=_fg_px)
         except Exception:
             pass
 
