@@ -10,20 +10,26 @@
    一直运行，定时触发任务。
 
 2. 单次任务模式（与系统任务计划/cron 集成）：
-     python scheduler.py --task pre_market    # 盘前选股
-     python scheduler.py --task post_market   # 盘后绩效追踪
-     python scheduler.py --task weekly_report # 周日晚周报
+     python scheduler.py --task pre_market      # 盘前选股
+     python scheduler.py --task post_market     # 盘后绩效追踪
+     python scheduler.py --task factorgcl_score # 盘后 FactorGCL 日度打分
+     python scheduler.py --task weekly_maintain # 周日 周度重训+刷权重+前向裁决
+     python scheduler.py --task weekly_report   # 周日晚周报
 
 任务定义：
-  pre_market    08:30 周一-周五  跑链路A+B两条链路，输出当日推荐
-  post_market   16:00 周一-周五  绩效追踪+L1/L2缓存清理
-  weekly_report 周日 19:00       绩效周报
+  pre_market      08:30 周一-周五  跑链路A+B两条链路，输出当日推荐
+  post_market     16:00 周一-周五  绩效追踪+L1/L2缓存清理
+  factorgcl_score 17:00 周一-周五  FactorGCL 全市场打分，记录 picks 供前向裁决(独立于生产 flag)
+  weekly_maintain 周日 18:00       FactorGCL 周度重训 + v10 动态权重刷新 + 前向裁决报告
+  weekly_report   周日 19:00       绩效周报
 
 使用建议:
-  Windows: 在"任务计划程序"添加 3 个任务，分别调用对应 --task
-  Linux:   crontab 添加 3 行
+  Windows: 在"任务计划程序"添加 5 个任务，分别调用对应 --task
+  Linux:   crontab 添加 5 行
     30 8  * * 1-5  cd /path && python scheduler.py --task pre_market
     0  16 * * 1-5  cd /path && python scheduler.py --task post_market
+    0  17 * * 1-5  cd /path && python scheduler.py --task factorgcl_score
+    0  18 * * 0    cd /path && python scheduler.py --task weekly_maintain
     0  19 * * 0    cd /path && python scheduler.py --task weekly_report
 """
 
@@ -34,6 +40,14 @@ import sys
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
+
+# 计划任务/cmd 环境下 stdout 默认 gbk，打印子进程 stderr 里的特殊字符会 UnicodeEncodeError，
+# 反而吞掉真实失败原因。统一改 utf-8(replace)防崩。
+for _s in (sys.stdout, sys.stderr):
+    try:
+        _s.reconfigure(encoding="utf-8", errors="replace")
+    except Exception:
+        pass
 
 BASE_DIR = Path(__file__).parent
 LOG_DIR = BASE_DIR / "logs"
@@ -158,6 +172,49 @@ def task_weekly_report():
         _log(f"周报推送失败: {e}", "WARN")
 
 
+def _run_script(py_name: str, extra_args, timeout: int, label: str) -> bool:
+    """运行项目根目录下的脚本子进程，记录结果。返回是否成功。"""
+    cmd = [sys.executable, str(BASE_DIR / py_name)] + list(extra_args)
+    try:
+        r = subprocess.run(
+            cmd, cwd=str(BASE_DIR), capture_output=True, text=True,
+            timeout=timeout, encoding="utf-8", errors="replace",
+        )
+        if r.returncode == 0:
+            _log(f"{label} 完成", "INFO")
+            return True
+        _log(f"{label} 失败 (rc={r.returncode}): {r.stderr[-500:]}", "ERROR")
+    except subprocess.TimeoutExpired:
+        _log(f"{label} 超时 (>{timeout}s)", "ERROR")
+    except Exception as e:
+        _log(f"{label} 异常: {e}", "ERROR")
+    return False
+
+
+def task_factorgcl_score():
+    """盘后 17:00：FactorGCL 全市场打分，记录每日 picks 供前向裁决。
+    纯观测，独立于 config.factorgcl_l1_enabled —— 无论生产是否接入第三路都积累数据。
+    as-of 取最新完整 bar；若当日 TDX 数据未落地则评最近交易日(同日重写无害)。"""
+    if not is_trading_day():
+        _log("非交易日，跳过 FactorGCL 日度打分", "INFO")
+        return
+    _log("开始 FactorGCL 日度打分", "INFO")
+    _run_script("predict_factorgcl_today.py", [], timeout=1800, label="FactorGCL 日度打分")
+
+
+def task_weekly_maintain():
+    """周日 18:00：FactorGCL 周度重训 + v10 动态权重刷新 + 前向裁决报告。
+    各步独立，单步失败不拖垮其余。在 weekly_report(19:00) 前完成，使周报反映最新模型/权重。"""
+    _log("开始周度维护（重训 / 刷权重 / 前向裁决）", "INFO")
+    # 1) FactorGCL 周度重训（--refresh 重建富面板）→ output/factorgcl_model.pt
+    _run_script("train_factorgcl.py", ["--refresh"], timeout=3600, label="FactorGCL 周度重训")
+    # 2) v10 动态权重刷新：先重建全市场 v10 面板，再算滚动 RankICIR 权重
+    if _run_script("build_v10_factor_panel.py", [], timeout=3600, label="v10 因子面板重建"):
+        _run_script("v10_dynamic_weights.py", [], timeout=600, label="v10 动态权重刷新")
+    # 3) 前向裁决报告（P1a / P2a / FactorGCL picks 的已实现 T+N RankIC）
+    _run_script("forward_eval.py", [], timeout=1800, label="前向裁决报告")
+
+
 def _read_latest_recommendations() -> str:
     """从最新的 risk_result 文件提取推荐摘要"""
     today = datetime.now().strftime("%Y%m%d")
@@ -240,6 +297,22 @@ def daemon_loop():
             except Exception as e:
                 _log(f"盘后任务异常: {e}", "ERROR")
 
+        # FactorGCL 日度打分（周一-周五 17:00，等 TDX 收盘数据落地）
+        if weekday < 5 and hhmm == "17:00" and last_triggered.get("factorgcl_score") != date_str:
+            try:
+                task_factorgcl_score()
+                last_triggered["factorgcl_score"] = date_str
+            except Exception as e:
+                _log(f"FactorGCL 日度打分异常: {e}", "ERROR")
+
+        # 周度维护（周日 18:00，在周报前）
+        if weekday == 6 and hhmm == "18:00" and last_triggered.get("weekly_maintain") != date_str:
+            try:
+                task_weekly_maintain()
+                last_triggered["weekly_maintain"] = date_str
+            except Exception as e:
+                _log(f"周度维护异常: {e}", "ERROR")
+
         # 周报任务（周日 19:00）
         if weekday == 6 and hhmm == "19:00" and last_triggered.get("weekly_report") != date_str:
             try:
@@ -257,7 +330,8 @@ def main():
     group.add_argument("--daemon", action="store_true", help="启动内置 daemon 循环")
     group.add_argument(
         "--task",
-        choices=["pre_market", "post_market", "weekly_report"],
+        choices=["pre_market", "post_market", "factorgcl_score",
+                 "weekly_maintain", "weekly_report"],
         help="单次任务模式（与系统任务计划/cron 集成）",
     )
     args = parser.parse_args()
@@ -268,6 +342,10 @@ def main():
         task_pre_market()
     elif args.task == "post_market":
         task_post_market()
+    elif args.task == "factorgcl_score":
+        task_factorgcl_score()
+    elif args.task == "weekly_maintain":
+        task_weekly_maintain()
     elif args.task == "weekly_report":
         task_weekly_report()
 

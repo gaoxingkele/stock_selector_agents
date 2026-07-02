@@ -4,7 +4,7 @@
 双管线 A股选股系统：链路A (LLM 辩论) + 链路B (量化技术分析)，最终 Borda 融合 → 风控 → PDF 报告。
 
 ## 技术栈
-- **Python 3.14**, pandas, numpy, scipy, matplotlib, mplfinance
+- **Python 3.11.7**（本机解释器 `D:\anaconda3\python.exe`）, pandas, numpy, scipy, matplotlib, mplfinance
 - **数据源**：TDX 本地（D:/tdx），akshare（必须关闭代理），adata
 - **形态识别**：pattern_detector.py（迁移自 BennyThadikaran/stock-pattern）
 - **缠论**：内置 chan/ 模块
@@ -125,6 +125,28 @@ python scheduler.py --daemon            # 内置循环
 - **windows shell 用 bash**：本项目用 git bash，不用 cmd
 - **L1 数据窗口**：500 日（2 年+），支持周线形态检测
 - **回测对齐**：historical_backtest.py 的 l1_filter_at_date / l2_score_and_rank 必须与 data_engine 同步
+
+## 方法演化 wiki（强制）
+
+**`docs/wiki/` 是方法论与实验演化的知识库。每次产生新的方法演化，必须把"依据出处 + 演化思路"写入 wiki。**
+
+触发（满足任一即写）：
+- 引入**外部论文 / 开源源码**作为方法参考（必须记 **出处**：论文名+arXiv/会议、repo URL）
+- 新增/替换一个**因子、模型、选股逻辑、评分机制**，或对其做方向性调整
+- 跑了**对照实验（A/B / 回测）得出采纳或否决结论**
+- 调查中发生**重要纠正**（误判→纠正、发现 look-ahead / 数据/代码不一致）
+
+每条 wiki 必须包含：
+1. **出处/依据** — 外部参考的可核验来源；内部则指向 memory / commit / 实验脚本
+2. **演化思路** — 从"现状/问题"到"为什么这么改"的推理链，含走过的弯路与纠正（弯路比结论更有价值）
+3. **结果与结论** — 数据 + 采纳/否决/待定
+4. **可复用经验** — 沉淀的教训
+
+文件按主题组织（如 `docs/wiki/<topic>-investigation.md`），随后续演化持续追加，不另起重复文档。
+完成后同步更新 memory（`docs/wiki/` 记过程，memory 记结论指针）。
+
+> 机制说明：这是**语义判断**（要判断"是否构成方法演化"），无法用确定性 hook 自动检测，
+> 故定为本 CLAUDE.md 强制约定——每会话自动注入上下文，等同常驻触发。
 
 ## 重要历史决策
 

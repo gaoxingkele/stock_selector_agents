@@ -29,6 +29,7 @@ env/
 
 # Output directories (generated files)
 output/
+logs/
 
 # IDE & editor
 .vscode/

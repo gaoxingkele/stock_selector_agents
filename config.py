@@ -191,6 +191,17 @@ class Config:
     factorgcl_l1_enabled: bool = False
     factorgcl_l1_toppct: float = 0.05      # 全市场 Top 5% 作候选
     factorgcl_l1_blend_wmlp: float = 0.3   # 最终分 = wmlp*MLP_z + (1-wmlp)*GCL_z
+    # 稀释救回(诊断: 第三路 85% 死于 L2 Top-N 排序因 pattern_score=0 丢 0.30 权重)，默认关
+    # 开启则给第三路新候选按池内 rank 设 pattern_score 代理(=其 quant_score 映射)而非 0
+    factorgcl_pattern_proxy: bool = False
+    # ⚠️ 下面两个仅 historical_backtest A/B 工具(data_engine 生产【未接】)；A/B 已证"混合"劣于
+    #    纯集中 factorgcl，故不生产化，保留仅为回测复现。要生产化须同步补 data_engine 才生效。
+    # 第三路终选配额上限(防 pattern 代理后 factorgcl 100% 挤占终选)；<=0 关闭
+    # >0 则 L2 终选 Top-N 中 factorgcl 最多占 N 只，其余留给双轮(保分散度)。A/B 证失败(挤占在 L1)。
+    factorgcl_l2_quota: int = 0
+    # 第三路 L1 footprint 上限(挤占根在 L1: pattern 代理让 factorgcl 在 L1 Phase3 挤光双轮)；<=0 关闭
+    # >0 则 L1 输出 Top-N 中 factorgcl 最多占 N 只，双轮填满其余→活着进 L2 成混合组合。A/B 证混合拖垮长周期 alpha。
+    factorgcl_l1_footprint: int = 0
 
     # 面板大小：每次讨论/辩论调用的LLM数量（默认3: minimax+doubao+glm）
     panel_size: int = 3

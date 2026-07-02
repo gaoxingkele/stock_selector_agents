@@ -853,9 +853,29 @@ def l1_filter_at_date(cache: TdxCache, codes: List[str],
         top_results.sort(key=lambda x: x["score"], reverse=True)
         final_n = max(20, min(200, int(len(prefiltered) * (0.10 if is_bull else top_pct))))
 
+        # FactorGCL 第三路 L1 footprint 上限(gated): 挤占根在 L1(pattern 代理让 factorgcl 在
+        # Phase3 挤光双轮)。env FACTORGCL_L1_FOOTPRINT 优先(供 A/B), 否则 config; <=0 关闭(零改动)。
+        _fp = 0
+        try:
+            _q = os.environ.get("FACTORGCL_L1_FOOTPRINT")
+            _fp = int(_q) if _q is not None else int(getattr(_bt_cfg, "factorgcl_l1_footprint", 0) or 0)
+        except Exception:
+            _fp = 0
+
         # B 方案：XG 预留席位 — 排序前先记录 XG=True 候选，截断后补回
         all_candidates = top_results
-        truncated = top_results[:final_n]
+        if _fp > 0:
+            truncated, _fg_n = [], 0
+            for c in top_results:              # 已按 score 降序
+                if c.get("source") == "factorgcl":
+                    if _fg_n >= _fp:
+                        continue               # factorgcl 已满 footprint → 名额留给双轮
+                    _fg_n += 1
+                truncated.append(c)
+                if len(truncated) >= final_n:
+                    break
+        else:
+            truncated = top_results[:final_n]
         in_top_codes = {c["code"] for c in truncated}
         xg_supplement = [c for c in all_candidates
                          if c.get("xg_hit", False) and c["code"] not in in_top_codes]
@@ -1212,6 +1232,30 @@ def l2_score_and_rank(cache: TdxCache, l1_candidates: List[Dict],
     scored.sort(key=lambda x: -x["total_score"])
     pct = 0.15 if is_bull else top_pct
     top_n = max(5, min(30, int(len(scored) * pct)))
+
+    # FactorGCL 第三路终选配额上限(gated): 防 pattern 代理救回后 factorgcl 100% 挤占终选。
+    # env FACTORGCL_L2_QUOTA 优先(供 A/B), 否则 config.factorgcl_l2_quota; <=0 关闭(零改动)。
+    quota = 0
+    try:
+        q = os.environ.get("FACTORGCL_L2_QUOTA")
+        if q is not None:
+            quota = int(q)
+        else:
+            from config import load_config as _lc
+            quota = int(getattr(_lc(), "factorgcl_l2_quota", 0) or 0)
+    except Exception:
+        quota = 0
+    if quota > 0:
+        picked, fg_n = [], 0
+        for s in scored:                       # 已按 total_score 降序
+            if s.get("source") == "factorgcl":
+                if fg_n >= quota:
+                    continue                   # factorgcl 已满配额 → 跳过, 名额留给双轮
+                fg_n += 1
+            picked.append(s)
+            if len(picked) >= top_n:
+                break
+        return picked
     return scored[:top_n]
 
 

@@ -54,6 +54,9 @@ def inject_factorgcl_candidates(merged: dict, cfg, as_of: str = None,
     toppct = float(getattr(cfg, "factorgcl_l1_toppct", 0.05))
     n_top = max(1, int(len(day) * toppct))
     top = day.nlargest(n_top, "factorgcl_score").sort_values("factorgcl_score", ascending=False).reset_index(drop=True)
+    # 稀释救回(gated): 给新候选按池内 rank 设 pattern_score 代理(=quant_score 映射)而非 0,
+    # 否则 L2 综合分 pattern·0.30 权重被白扣(诊断: 85% 第三路死于此)。flag 默认关。
+    proxy_on = bool(getattr(cfg, "factorgcl_pattern_proxy", False)) or os.environ.get("FACTORGCL_PATTERN_PROXY") == "1"
     added = 0
     for rk, r in top.iterrows():
         code = str(r["code"]).zfill(6)
@@ -76,7 +79,7 @@ def inject_factorgcl_candidates(merged: dict, cfg, as_of: str = None,
                             "close": close_val,
                             "factorgcl_score": float(r["factorgcl_score"]), "factorgcl_hit": True,
                             "quant_score": qs, "quant_score_v8": qs, "quant_score_v10": qs,
-                            "pattern_score": 0, "pattern_exclude": False,
+                            "pattern_score": (qs if proxy_on else 0), "pattern_exclude": False,
                             "pattern_tags": [], "pattern_list": [], "rps20": 0, "rps60": 0}
             added += 1
     if verbose:
